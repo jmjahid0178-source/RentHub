@@ -1,0 +1,19 @@
+{
+  "id": "SIGNAL_LOSS_RECOVERY",
+  "name": "Mirpur Metro Underground & Tunnel Recovery",
+  "category": "motorcycles",
+  "description": "Item enters underground parking tunnel, triggers GPS signal loss, then recovers",
+  "default_speed_kmh": 36.0,
+  "is_enabled": true,
+  "stops_along_way": [],
+  "signal_loss_segment": { "start_index": 2, "end_index": 4 },
+  "waypoints": [
+    { "lat": 23.8067, "lng": 90.3686, "name": "Mirpur 10 Metro Station Roundabout", "speed_kmh": 0.0 },
+    { "lat": 23.8012, "lng": 90.3712, "name": "Rokeya Sarani South Corridor", "speed_kmh": 35.0 },
+    { "lat": 23.7945, "lng": 90.3755, "name": "Shewrapara Metro Underground Ramp (Signal Weak)", "speed_kmh": 15.0 },
+    { "lat": 23.7891, "lng": 90.3782, "name": "Kazipara Basement Parking (Signal Lost)", "speed_kmh": 0.0 },
+    { "lat": 23.7834, "lng": 90.3815, "name": "Agargaon Metro Connector (Signal Recovered)", "speed_kmh": 32.0 },
+    { "lat": 23.7773, "lng": 90.3860, "name": "Bijoy Sarani Overpass Crossing", "speed_kmh": 40.0 },
+    { "lat": 23.8067, "lng": 90.3686, "name": "Mirpur 10 Metro Station Roundabout", "speed_kmh": 0.0 }
+  ]
+}

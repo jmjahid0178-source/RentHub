@@ -1,0 +1,24 @@
+{
+  "id": "CITY_MOVEMENT",
+  "name": "Banani → Mohakhali Expressway Cruise",
+  "category": "vehicles",
+  "description": "Realistic driving along Kemal Ataturk Avenue & Mohakhali flyover corridor",
+  "default_speed_kmh": 42.0,
+  "is_enabled": true,
+  "stops_along_way": [],
+  "signal_loss_segment": null,
+  "waypoints": [
+    { "lat": 23.7937, "lng": 90.4066, "name": "Road 11, Banani Commercial Area", "speed_kmh": 0.0 },
+    { "lat": 23.7915, "lng": 90.4052, "name": "Kemal Ataturk Ave & Road 10 Crossing", "speed_kmh": 28.0 },
+    { "lat": 23.7882, "lng": 90.4035, "name": "Banani South Gate near Sheraton", "speed_kmh": 36.0 },
+    { "lat": 23.7831, "lng": 90.4005, "name": "Chairman Bari (চেয়ারম্যান বাড়ি), Mohakhali", "speed_kmh": 44.0 },
+    { "lat": 23.7773, "lng": 90.3960, "name": "Mohakhali Flyover North Approach", "speed_kmh": 52.0 },
+    { "lat": 23.7725, "lng": 90.3982, "name": "Shaheen College Overpass, Mohakhali", "speed_kmh": 48.0 },
+    { "lat": 23.7681, "lng": 90.4038, "name": "Jahangir Gate South Corridor", "speed_kmh": 41.0 },
+    { "lat": 23.7745, "lng": 90.4150, "name": "Hatirjheel West Ramp & Lake Promenade", "speed_kmh": 39.0 },
+    { "lat": 23.7806, "lng": 90.4168, "name": "Gulshan 1 South Avenue near Police Plaza", "speed_kmh": 32.0 },
+    { "lat": 23.7865, "lng": 90.4152, "name": "Gulshan Avenue Commercial Corridor", "speed_kmh": 24.0 },
+    { "lat": 23.7925, "lng": 90.4078, "name": "Gulshan 2 Circle Roundabout", "speed_kmh": 18.0 },
+    { "lat": 23.7937, "lng": 90.4066, "name": "Road 11, Banani Commercial Area", "speed_kmh": 0.0 }
+  ]
+}

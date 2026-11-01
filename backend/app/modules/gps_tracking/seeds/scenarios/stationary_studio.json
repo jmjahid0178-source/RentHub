@@ -1,0 +1,19 @@
+{
+  "id": "STATIONARY_ASSET",
+  "name": "Stationary Studio Soundstage & Shoot",
+  "category": "cameras",
+  "description": "High-value camera equipment stays verified stationary within studio geofence",
+  "default_speed_kmh": 16.0,
+  "is_enabled": true,
+  "stops_along_way": [
+    { "stop_index": 0, "duration_ticks": 25 },
+    { "stop_index": 2, "duration_ticks": 20 }
+  ],
+  "signal_loss_segment": null,
+  "waypoints": [
+    { "lat": 23.7937, "lng": 90.4066, "name": "Studio 9 Soundstage, Road 11, Banani", "speed_kmh": 0.0 },
+    { "lat": 23.7915, "lng": 90.4052, "name": "Kemal Ataturk Ave Crossing, Banani", "speed_kmh": 18.0 },
+    { "lat": 23.7925, "lng": 90.4078, "name": "Gulshan 2 Lake Park (Outdoor Shoot)", "speed_kmh": 0.0 },
+    { "lat": 23.7937, "lng": 90.4066, "name": "Studio 9 Soundstage, Road 11, Banani", "speed_kmh": 0.0 }
+  ]
+}
