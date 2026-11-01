@@ -1,0 +1,16 @@
+{
+  "id": "COMPLETED_HISTORICAL_SESSION",
+  "name": "Gulshan Tech Hub & Office Desk (Completed)",
+  "category": "electronics",
+  "description": "High-value tech asset completed rental verification with stored historical journey",
+  "default_speed_kmh": 20.0,
+  "is_enabled": true,
+  "stops_along_way": [],
+  "signal_loss_segment": null,
+  "waypoints": [
+    { "lat": 23.7806, "lng": 90.4168, "name": "Silicon Tower Workstation, Gulshan 1", "speed_kmh": 0.0 },
+    { "lat": 23.7745, "lng": 90.4150, "name": "Police Plaza Link, Gulshan 1", "speed_kmh": 22.0 },
+    { "lat": 23.7773, "lng": 90.3960, "name": "Mohakhali Meeting Suite Corridor", "speed_kmh": 18.0 },
+    { "lat": 23.7806, "lng": 90.4168, "name": "Silicon Tower Workstation, Gulshan 1", "speed_kmh": 0.0 }
+  ]
+}

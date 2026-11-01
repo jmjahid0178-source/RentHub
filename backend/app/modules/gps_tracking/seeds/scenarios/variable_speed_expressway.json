@@ -1,0 +1,20 @@
+{
+  "id": "VARIABLE_SPEED",
+  "name": "Uttara Airport Expressway & Corporate Bay",
+  "category": "vehicles",
+  "description": "High-speed highway cruising along Airport elevated expressway into parked corporate state",
+  "default_speed_kmh": 54.0,
+  "is_enabled": true,
+  "stops_along_way": [
+    { "stop_index": 5, "duration_ticks": 999 }
+  ],
+  "signal_loss_segment": null,
+  "waypoints": [
+    { "lat": 23.8433, "lng": 90.3978, "name": "Airport Road Terminal Gate", "speed_kmh": 0.0 },
+    { "lat": 23.8521, "lng": 90.3925, "name": "Airport Elevated Expressway Ramp", "speed_kmh": 58.0 },
+    { "lat": 23.8640, "lng": 90.3882, "name": "Azampur Interchange Northbound", "speed_kmh": 62.0 },
+    { "lat": 23.8715, "lng": 90.3831, "name": "Jasimuddin Road Crossing", "speed_kmh": 45.0 },
+    { "lat": 23.8759, "lng": 90.3795, "name": "Sector 7 Commercial Plaza", "speed_kmh": 22.0 },
+    { "lat": 23.8785, "lng": 90.3762, "name": "Corporate Office Parking Bay (Parked)", "speed_kmh": 0.0 }
+  ]
+}
