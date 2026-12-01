@@ -36,6 +36,7 @@ from app.auth.jwt import (
 from app.auth.password import hash_password, is_password_strong, verify_password
 from app.core.config import settings
 from app.core.exceptions import (
+    AccountNotFoundException,
     BadRequestException,
     ConflictException,
     InvalidTokenException,
@@ -43,6 +44,7 @@ from app.core.exceptions import (
     NotFoundException,
     TokenExpiredException,
     UnauthorizedException,
+    WrongPasswordException,
 )
 from app.core.logging import get_logger
 from app.models.user import RefreshToken, User
@@ -184,9 +186,11 @@ class AuthService:
         """
         user = await self.user_repo.get_by_email(email)
 
-        # Use constant-time comparison to prevent timing attacks
-        if user is None or not verify_password(password, user.password_hash):
-            raise UnauthorizedException("Invalid email or password.")
+        if user is None:
+            raise AccountNotFoundException()
+
+        if not verify_password(password, user.password_hash):
+            raise WrongPasswordException()
 
         if not user.is_active:
             raise UnauthorizedException("Your account has been suspended. Please contact support.")

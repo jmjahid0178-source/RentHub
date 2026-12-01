@@ -23,6 +23,7 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
+  errorCode: string | null;
   activeRole: "customer" | "owner" | "admin";
 }
 
@@ -51,6 +52,7 @@ export const useAuthStore = create<AuthStore>()(
       isAuthenticated: false,
       isLoading: false,
       error: null,
+      errorCode: null,
       activeRole: "customer",
 
       // ─── Actions ──────────────────────────────────────────────────────────
@@ -107,7 +109,7 @@ export const useAuthStore = create<AuthStore>()(
 
       login: async (credentials) => {
 
-        set({ isLoading: true, error: null });
+        set({ isLoading: true, error: null, errorCode: null });
         try {
           const { token, user } = await AuthService.login(credentials);
           localStorage.setItem("access_token", token.access_token);
@@ -121,12 +123,15 @@ export const useAuthStore = create<AuthStore>()(
             accessToken: token.access_token,
             isAuthenticated: true,
             isLoading: false,
+            error: null,
+            errorCode: null,
             activeRole: defaultRole,
           });
           useWishlistStore.getState().syncFromServer();
         } catch (err: any) {
           const message = err?.response?.data?.error?.message ?? "Login failed. Please try again.";
-          set({ isLoading: false, error: message });
+          const code = err?.response?.data?.error?.code ?? null;
+          set({ isLoading: false, error: message, errorCode: code });
           throw err;
         }
       },
@@ -191,7 +196,7 @@ export const useAuthStore = create<AuthStore>()(
         set({ activeRole: next });
       },
 
-      clearError: () => set({ error: null }),
+      clearError: () => set({ error: null, errorCode: null }),
 
       /**
        * Called on app initialization to rehydrate auth state from stored token.
