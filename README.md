@@ -1,4 +1,5 @@
-Live Link: [https://rent-hub-5awp.vercel.app/](https://rent-hub-flax.vercel.app/)
+Live Link: https://rent-hub-flax.vercel.app/
+
 # RentHub — GPS Asset Tracking & Simulation System
 
 A real-time GPS asset tra
