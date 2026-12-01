@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -25,7 +25,7 @@ class UserRepository(BaseRepository[User, None, None]):  # type: ignore[type-var
         """Find an active (non-deleted) user by email (case-insensitive)."""
         result = await self.db.execute(
             select(User)
-            .where(User.email == email.lower(), User.deleted_at.is_(None))
+            .where(func.lower(User.email) == email.strip().lower(), User.deleted_at.is_(None))
             .options(selectinload(User.roles).selectinload(Role.permissions))
         )
         return result.scalar_one_or_none()

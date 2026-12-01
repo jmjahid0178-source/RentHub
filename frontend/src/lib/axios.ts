@@ -74,15 +74,26 @@ apiClient.interceptors.response.use(
       _retry?: boolean;
     };
 
-    // Handle 401 — attempt token refresh only if the user was previously authenticated
+    // Handle 401 — attempt token refresh only for authenticated requests (never public auth endpoints)
+    const requestUrl = originalRequest.url ?? "";
+    const isAuthPublicEndpoint =
+      requestUrl.startsWith("/auth/login") ||
+      requestUrl.startsWith("/auth/register") ||
+      requestUrl.startsWith("/auth/google") ||
+      requestUrl.startsWith("/auth/facebook") ||
+      requestUrl.startsWith("/auth/refresh") ||
+      requestUrl.startsWith("/auth/forgot-password") ||
+      requestUrl.startsWith("/auth/reset-password") ||
+      requestUrl.startsWith("/auth/verify-email");
+
     const hasStoredAuth =
       typeof window !== "undefined" &&
-      (Boolean(localStorage.getItem("access_token")) || Boolean(localStorage.getItem("renthub-auth")));
+      Boolean(localStorage.getItem("access_token"));
 
     if (
       error.response?.status === 401 &&
       !originalRequest._retry &&
-      originalRequest.url !== "/auth/refresh" &&
+      !isAuthPublicEndpoint &&
       hasStoredAuth
     ) {
       if (isRefreshing) {

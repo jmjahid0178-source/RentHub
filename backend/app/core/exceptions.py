@@ -96,6 +96,24 @@ class InvalidCredentialsException(RentHubException):
         )
 
 
+class AccountNotFoundException(RentHubException):
+    def __init__(self) -> None:
+        super().__init__(
+            message="No account found with this email. Please sign up / register first.",
+            code="ACCOUNT_NOT_FOUND",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+class WrongPasswordException(RentHubException):
+    def __init__(self) -> None:
+        super().__init__(
+            message="Wrong password. Please check your password and try again.",
+            code="WRONG_PASSWORD",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+
 class TokenExpiredException(RentHubException):
     def __init__(self) -> None:
         super().__init__(
