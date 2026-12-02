@@ -21,8 +21,11 @@ function captureCanvasBlob(
   canvas: HTMLCanvasElement
 ): Promise<Blob | null> {
   return new Promise((resolve) => {
-    const width = video.videoWidth || 640;
-    const height = video.videoHeight || 480;
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 480;
+    const scale = rawW > 640 ? 640 / rawW : 1;
+    const width = Math.max(320, Math.round(rawW * scale));
+    const height = Math.max(240, Math.round(rawH * scale));
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
@@ -31,7 +34,7 @@ function captureCanvasBlob(
       return;
     }
     ctx.drawImage(video, 0, 0, width, height);
-    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.9);
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.88);
   });
 }
 
@@ -127,19 +130,25 @@ function SelfieContent() {
     setError(null);
 
     try {
-      const targetFrames = Math.min(Math.max(challenge.min_frames || 3, 4), challenge.max_frames || 8);
+      const targetFrames = Math.min(Math.max(challenge.min_frames || 3, 8), challenge.max_frames || 10);
       const frames: Blob[] = [];
 
       for (let i = 0; i < targetFrames; i += 1) {
-        setCaptureProgress(
-          `Capturing live check frame ${i + 1} of ${targetFrames} — follow the prompt...`
-        );
+        if (i === 0) {
+          setCaptureProgress(`Frame 1 of ${targetFrames}: Look straight at the camera...`);
+        } else if (i >= targetFrames - 2) {
+          setCaptureProgress(`Frame ${i + 1} of ${targetFrames}: Look straight back at the camera...`);
+        } else {
+          setCaptureProgress(
+            `Frame ${i + 1} of ${targetFrames}: Perform now — ${challenge.instruction}`
+          );
+        }
         const blob = await captureCanvasBlob(videoRef.current, canvasRef.current);
         if (blob) {
           frames.push(blob);
         }
         if (i < targetFrames - 1) {
-          await new Promise((r) => setTimeout(r, 380));
+          await new Promise((r) => setTimeout(r, 420));
         }
       }
 
