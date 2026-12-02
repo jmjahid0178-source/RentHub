@@ -109,6 +109,22 @@ def resolve_yunet_model_path() -> Path:
     return DEFAULT_YUNET_MODEL_PATH
 
 
+def _cap_resolution(bgr: np.ndarray, max_dim: int = 1600) -> np.ndarray:
+    """Downscale huge phone photos early to prevent memory spikes during OCR/YuNet."""
+    import cv2
+
+    h, w = bgr.shape[:2]
+    longest = max(h, w)
+    if longest <= max_dim:
+        return bgr
+    scale = max_dim / float(longest)
+    return cv2.resize(
+        bgr,
+        (max(1, int(w * scale)), max(1, int(h * scale))),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
 def _decode_heif_with_pillow(image_bytes: bytes) -> np.ndarray | None:
     """Decode iPhone HEIC/HEIF bytes locally via pillow-heif with EXIF rotation applied."""
     try:
@@ -119,8 +135,9 @@ def _decode_heif_with_pillow(image_bytes: bytes) -> np.ndarray | None:
 
         register_heif_opener()
         with Image.open(io.BytesIO(image_bytes)) as pil_img:
-            pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
-            rgb = np.asarray(pil_img, dtype=np.uint8)
+            pil_img = ImageOps.exif_transpose(pil_img)
+            pil_img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            rgb = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
             return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     except Exception:
         return None
@@ -139,7 +156,7 @@ def decode_image_bgr(image_bytes: bytes) -> np.ndarray | None:
         return None
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is not None:
-        return img
+        return _cap_resolution(img)
     return _decode_heif_with_pillow(image_bytes)
 
 
