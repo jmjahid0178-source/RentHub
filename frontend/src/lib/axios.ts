@@ -82,6 +82,7 @@ apiClient.interceptors.response.use(
       requestUrl.startsWith("/auth/google") ||
       requestUrl.startsWith("/auth/facebook") ||
       requestUrl.startsWith("/auth/refresh") ||
+      requestUrl.startsWith("/auth/logout") ||
       requestUrl.startsWith("/auth/forgot-password") ||
       requestUrl.startsWith("/auth/reset-password") ||
       requestUrl.startsWith("/auth/verify-email");

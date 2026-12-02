@@ -18,7 +18,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import CurrentUser, get_current_user
+from app.auth.dependencies import CurrentUser, get_current_user, get_current_user_optional
 from app.auth.jwt import REFRESH_COOKIE_PARAMS, REFRESH_TOKEN_COOKIE_KEY
 from app.core.exceptions import UnauthorizedException
 from app.database.session import get_db
@@ -174,7 +174,7 @@ async def refresh_token(
 async def logout(
     request: Request,
     response: Response,
-    current_user=Depends(get_current_user),
+    current_user=Depends(get_current_user_optional),
     svc: AuthService = Depends(_get_auth_service),
 ) -> MessageResponse:
     raw_refresh = request.cookies.get(REFRESH_TOKEN_COOKIE_KEY)
@@ -184,6 +184,9 @@ async def logout(
     response.delete_cookie(
         key=REFRESH_TOKEN_COOKIE_KEY,
         path=REFRESH_COOKIE_PARAMS["path"],
+        httponly=REFRESH_COOKIE_PARAMS["httponly"],
+        secure=REFRESH_COOKIE_PARAMS["secure"],
+        samesite=REFRESH_COOKIE_PARAMS["samesite"],
     )
     return MessageResponse(message="Logged out successfully.")
 

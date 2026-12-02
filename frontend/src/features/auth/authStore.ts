@@ -149,29 +149,46 @@ export const useAuthStore = create<AuthStore>()(
       },
 
       logout: async () => {
-        set({ isLoading: true });
-        try {
-          await AuthService.logout();
-        } catch {
-          // Always clear state even if API call fails
-        } finally {
-          if (typeof window !== "undefined") {
-            try {
-              localStorage.clear();
-              sessionStorage.clear();
-            } catch (e) {
-              console.error("Failed to clear browser storage on logout", e);
-            }
+        // 1. Capture token and fire best-effort keepalive revoke without blocking UI/redirect
+        if (typeof window !== "undefined") {
+          const token = get().accessToken || localStorage.getItem("access_token");
+          const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+          try {
+            fetch(`${apiBase}/api/v1/auth/logout`, {
+              method: "POST",
+              credentials: "include",
+              keepalive: true,
+              headers: {
+                "Content-Type": "application/json",
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+            }).catch(() => {});
+          } catch {
+            // Ignore network errors — local sign-out always succeeds immediately
           }
-          set({
-            user: null,
-            accessToken: null,
-            isAuthenticated: false,
-            isLoading: false,
-            error: null,
-            activeRole: "customer",
-          });
-          useWishlistStore.getState().clearLocal();
+        }
+
+        // 2. Immediately clear Zustand auth state and storage
+        set({
+          user: null,
+          accessToken: null,
+          isAuthenticated: false,
+          isLoading: false,
+          error: null,
+          errorCode: null,
+          activeRole: "customer",
+        });
+        useWishlistStore.getState().clearLocal();
+
+        if (typeof window !== "undefined") {
+          try {
+            localStorage.removeItem("access_token");
+            localStorage.removeItem("renthub-auth");
+            localStorage.clear();
+            sessionStorage.clear();
+          } catch (e) {
+            console.error("Failed to clear browser storage on logout", e);
+          }
         }
       },
 

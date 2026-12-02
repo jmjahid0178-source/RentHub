@@ -154,10 +154,10 @@ export default function Navbar() {
   };
 
   const handleLogout = async () => {
-    await logout();
     setDropdownOpen(false);
+    await logout();
     if (typeof window !== "undefined") {
-      window.location.href = "/login";
+      window.location.replace("/login");
     } else {
       router.push("/login");
     }
