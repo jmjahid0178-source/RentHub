@@ -193,6 +193,7 @@ class IdentityVerificationService:
         content_type: str,
         document_type: str = "NID",
         session_id: str | None = None,
+        filename: str | None = None,
     ) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
@@ -208,10 +209,12 @@ class IdentityVerificationService:
                 detail="Biometric consent must be recorded before uploading an NID document.",
             )
 
-        if not self.storage.validate_content_type(content_type):
+        if not self.storage.validate_content_type(
+            content_type, file_bytes=file_bytes, filename=filename
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid file type. Allowed formats: JPEG, PNG, WebP.",
+                detail="Invalid file type. Allowed formats: JPEG, PNG, WebP, HEIC.",
             )
 
         if not self.storage.validate_file_size(file_bytes):

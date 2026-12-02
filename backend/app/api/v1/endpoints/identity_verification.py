@@ -161,6 +161,7 @@ async def upload_document(
         content_type=content_type,
         document_type=document_type,
         session_id=session_id,
+        filename=file.filename,
     )
     await db.commit()
     return result
