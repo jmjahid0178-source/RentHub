@@ -834,3 +834,47 @@ def test_private_storage_outside_uploads_and_migration_dry_run(tmp_path: Path, m
     assert stats["actions"][0]["action"] == "would_move"
     assert (legacy_identity / "doc_old123.jpg").exists()
     assert (product_images / "cam.jpg").exists()
+
+
+@pytest.mark.asyncio
+async def test_heic_nid_accepted_with_mime_and_octet_stream(api_env):
+    from pillow_heif import from_pillow as heif_from_pillow
+
+    client: AsyncClient = api_env["client"]
+    headers = api_env["headers"]
+    private_dir: Path = api_env["private_dir"]
+
+    await client.post("/api/v1/identity-verification/start", headers=headers)
+    await client.post(
+        "/api/v1/identity-verification/consent",
+        json={"consent_given": True},
+        headers=headers,
+    )
+
+    jpeg_bytes = build_synthetic_smart_nid(FACE_A_PATH)
+    with Image.open(io.BytesIO(jpeg_bytes)) as pil_img:
+        heif_file = heif_from_pillow(pil_img)
+        heic_buf = io.BytesIO()
+        heif_file.save(heic_buf, quality=90)
+        heic_bytes = heic_buf.getvalue()
+
+    for fname, ctype in (
+        ("iphone_nid.heic", "image/heic"),
+        ("iphone_nid.heic", "application/octet-stream"),
+    ):
+        resp = await client.post(
+            "/api/v1/identity-verification/document",
+            files={"file": (fname, heic_bytes, ctype)},
+            data={"document_type": "NID"},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "DOCUMENT_ACCEPTED"
+        assert body["card_format"] == "BD_NID_SMART_CARD_FRONT"
+        assert body["face_detected"] is True
+        # Ensure raw HEIC is never persisted, only PNG portrait crop transiently
+        stored_files = [p.name for p in private_dir.rglob("*") if p.is_file()]
+        assert len(stored_files) == 1
+        assert stored_files[0].endswith(".png")
+

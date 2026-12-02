@@ -24,7 +24,8 @@ pydantic-settings==2.9.1
 
 # ─── Utilities ─────────────────────────────────────────────────────────────
 python-slugify==8.0.4
-Pillow==11.1.0              # Image processing / validation
+Pillow>=11.1.0              # Image processing / validation
+pillow-heif>=0.21.0         # Self-hosted iPhone HEIC/HEIF decoding
 aiofiles==24.1.0            # Async file I/O
 numpy>=2.0.0                # Face embedding vector math
 

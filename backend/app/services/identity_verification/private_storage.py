@@ -32,6 +32,12 @@ ALLOWED_CONTENT_TYPES = {
     "image/jpg",
     "image/png",
     "image/webp",
+    "image/heic",
+    "image/heif",
+    "image/heic-sequence",
+    "image/heif-sequence",
+    "image/x-heic",
+    "image/x-heif",
 }
 
 EXTENSION_MAP = {
@@ -39,7 +45,15 @@ EXTENSION_MAP = {
     "image/jpg": ".jpg",
     "image/png": ".png",
     "image/webp": ".webp",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+    "image/heic-sequence": ".heic",
+    "image/heif-sequence": ".heif",
+    "image/x-heic": ".heic",
+    "image/x-heif": ".heif",
 }
+
+_HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")
 
 
 class PrivateStorageService:
@@ -168,8 +182,28 @@ class PrivateStorageService:
             logger.info("private_expired_sessions_cleaned", removed_count=removed)
         return removed
 
-    def validate_content_type(self, content_type: str) -> bool:
-        return content_type in ALLOWED_CONTENT_TYPES
+    def _is_heif_magic(self, file_bytes: bytes | None) -> bool:
+        if not file_bytes or len(file_bytes) < 12:
+            return False
+        if file_bytes[4:8] != b"ftyp":
+            return False
+        return any(brand in file_bytes[8:24] for brand in _HEIF_BRANDS)
+
+    def validate_content_type(
+        self,
+        content_type: str,
+        file_bytes: bytes | None = None,
+        filename: str | None = None,
+    ) -> bool:
+        normalized = (content_type or "").split(";")[0].strip().lower()
+        if normalized in ALLOWED_CONTENT_TYPES:
+            return True
+        if normalized in ("", "application/octet-stream"):
+            if self._is_heif_magic(file_bytes):
+                return True
+            if filename and filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")):
+                return True
+        return self._is_heif_magic(file_bytes)
 
     def validate_file_size(self, file_bytes: bytes) -> bool:
         max_bytes = settings.IDENTITY_DOCUMENT_MAX_SIZE_MB * 1024 * 1024

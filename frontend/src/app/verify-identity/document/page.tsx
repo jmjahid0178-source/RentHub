@@ -35,6 +35,7 @@ export default function VerifyIdentityDocumentPage() {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewUnsupported, setPreviewUnsupported] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [screenResult, setScreenResult] = useState<DocumentUploadResult | null>(null);
@@ -43,13 +44,33 @@ export default function VerifyIdentityDocumentPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type)) {
-      setError("Please select a JPEG, PNG, or WebP photo of your Bangladesh NID card.");
+    const mime = (file.type || "").toLowerCase();
+    const nameLower = (file.name || "").toLowerCase();
+    const isAllowedMime = [
+      "image/jpeg",
+      "image/jpg",
+      "image/png",
+      "image/webp",
+      "image/heic",
+      "image/heif",
+      "image/heic-sequence",
+      "image/heif-sequence",
+    ].includes(mime);
+    const isHeicExt = nameLower.endsWith(".heic") || nameLower.endsWith(".heif");
+    const isStandardExt =
+      nameLower.endsWith(".jpg") ||
+      nameLower.endsWith(".jpeg") ||
+      nameLower.endsWith(".png") ||
+      nameLower.endsWith(".webp");
+
+    if (!isAllowedMime && !(mime === "" && (isHeicExt || isStandardExt)) && !isHeicExt) {
+      setError("Please select a JPEG, PNG, WebP, or HEIC photo of your Bangladesh NID card.");
       return;
     }
 
     setError(null);
     setScreenResult(null);
+    setPreviewUnsupported(false);
     setSelectedFile(file);
     const reader = new FileReader();
     reader.onload = () => setPreviewUrl(typeof reader.result === "string" ? reader.result : null);
@@ -59,6 +80,7 @@ export default function VerifyIdentityDocumentPage() {
   const handleResetCapture = () => {
     setSelectedFile(null);
     setPreviewUrl(null);
+    setPreviewUnsupported(false);
     setError(null);
     setScreenResult(null);
     if (fileInputRef.current) {
@@ -160,7 +182,7 @@ export default function VerifyIdentityDocumentPage() {
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
           onChange={handleFileChange}
           className="hidden"
           id="nid-document-input"
@@ -180,17 +202,30 @@ export default function VerifyIdentityDocumentPage() {
                 Upload or capture front of Bangladesh NID
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                JPEG, PNG, or WebP · Flat surface · Clear readable text &amp; face portrait
+                JPEG, PNG, WebP, or iPhone HEIC · Flat surface · Clear readable text &amp; face portrait
               </p>
             </div>
           </button>
         ) : (
           <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-900/5">
-            <img
-              src={previewUrl}
-              alt="Selected NID capture preview"
-              className="w-full max-h-72 object-contain mx-auto"
-            />
+            {previewUnsupported ? (
+              <div className="py-12 px-6 flex flex-col items-center justify-center text-center gap-2 bg-slate-50">
+                <FileText className="w-8 h-8 text-indigo-600" />
+                <p className="text-sm font-semibold text-slate-800">
+                  HEIC Photo Ready for Server Screening
+                </p>
+                <p className="text-xs text-slate-500 max-w-sm">
+                  This browser cannot preview HEIC images locally, so RentHub will decode and screen your photo securely on submission.
+                </p>
+              </div>
+            ) : (
+              <img
+                src={previewUrl}
+                alt="Selected NID capture preview"
+                onError={() => setPreviewUnsupported(true)}
+                className="w-full max-h-72 object-contain mx-auto"
+              />
+            )}
             <div className="px-4 py-2.5 bg-white border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
               <span className="truncate">{selectedFile?.name}</span>
               <button

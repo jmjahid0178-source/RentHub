@@ -109,8 +109,25 @@ def resolve_yunet_model_path() -> Path:
     return DEFAULT_YUNET_MODEL_PATH
 
 
+def _decode_heif_with_pillow(image_bytes: bytes) -> np.ndarray | None:
+    """Decode iPhone HEIC/HEIF bytes locally via pillow-heif with EXIF rotation applied."""
+    try:
+        import io
+        import cv2
+        from PIL import Image, ImageOps
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener()
+        with Image.open(io.BytesIO(image_bytes)) as pil_img:
+            pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
+            rgb = np.asarray(pil_img, dtype=np.uint8)
+            return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    except Exception:
+        return None
+
+
 def decode_image_bgr(image_bytes: bytes) -> np.ndarray | None:
-    """Decode raw bytes to BGR uint8 ndarray using OpenCV cleanly."""
+    """Decode raw bytes (JPEG/PNG/WebP/HEIC) to BGR uint8 ndarray."""
     try:
         import cv2
     except Exception as exc:
@@ -121,7 +138,9 @@ def decode_image_bgr(image_bytes: bytes) -> np.ndarray | None:
     if arr.size == 0:
         return None
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    return img
+    if img is not None:
+        return img
+    return _decode_heif_with_pillow(image_bytes)
 
 
 class YuNetFaceDetectionProvider(FaceDetectionService):
