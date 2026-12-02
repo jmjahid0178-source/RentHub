@@ -139,16 +139,22 @@ function ResultContent() {
         </div>
       )}
 
-      <div className="w-full grid grid-cols-2 sm:grid-cols-4 gap-3 text-left bg-slate-50 border border-slate-100 rounded-xl p-4 text-xs">
-        <div>
+      <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4 text-left bg-slate-50 border border-slate-100 rounded-xl p-4 text-xs">
+        <div className="min-w-0">
           <span className="text-slate-400 block">Status</span>
-          <strong className="text-slate-800">{statusData.status}</strong>
+          <strong className="text-slate-800 break-words">{statusData.status}</strong>
         </div>
-        <div>
+        <div className="min-w-0">
           <span className="text-slate-400 block">Card Format</span>
-          <strong className="text-slate-800">{statusData.card_format ?? "—"}</strong>
+          <strong className="text-slate-800 break-all">
+            {statusData.card_format === "BD_NID_SMART_CARD_FRONT"
+              ? "Smart NID Front (BD_NID_SMART_CARD_FRONT)"
+              : statusData.card_format === "BD_NID_CLASSIC_FRONT"
+              ? "Classic NID Front (BD_NID_CLASSIC_FRONT)"
+              : statusData.card_format ?? "—"}
+          </strong>
         </div>
-        <div>
+        <div className="min-w-0">
           <span className="text-slate-400 block">Liveness</span>
           <strong className="text-slate-800">
             {statusData.liveness_score != null
@@ -156,9 +162,11 @@ function ResultContent() {
               : "—"}
           </strong>
         </div>
-        <div>
+        <div className="min-w-0">
           <span className="text-slate-400 block">Flow Version</span>
-          <strong className="text-slate-800">{statusData.verification_version ?? "v1"}</strong>
+          <strong className="text-slate-800 break-words">
+            {statusData.verification_version ?? "v1"}
+          </strong>
         </div>
       </div>
 
