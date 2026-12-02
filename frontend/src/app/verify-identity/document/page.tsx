@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   identityVerificationApi,
+  extractVerificationError,
   DocumentUploadResult,
 } from "@/features/identity-verification/api/identityVerificationApi";
 
@@ -120,17 +121,12 @@ export default function VerifyIdentityDocumentPage() {
           "This image could not be verified as a readable Bangladesh NID front card. Please capture a clear photo of your card."
       );
     } catch (err: unknown) {
-      const resp = (err as { response?: { status?: number; data?: { detail?: string; message?: string } } })
-        ?.response;
-      if (resp?.status === 503) {
-        setError("Verification temporarily unavailable.");
-      } else {
-        setError(
-          resp?.data?.detail ||
-            resp?.data?.message ||
-            "Document screening failed. Please upload a clear photo of your Bangladesh NID front card."
-        );
-      }
+      setError(
+        extractVerificationError(
+          err,
+          "Document screening failed. Please upload a clear photo of your Bangladesh NID front card."
+        )
+      );
     } finally {
       setUploading(false);
     }

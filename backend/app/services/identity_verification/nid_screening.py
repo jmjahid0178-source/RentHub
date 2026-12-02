@@ -166,7 +166,9 @@ class BangladeshNIDScreeningService:
 
         return bgr, True
 
-    def _run_local_ocr(self, card_bgr: np.ndarray) -> str:
+    def _run_local_ocr_and_evaluate(
+        self, card_bgr: np.ndarray
+    ) -> tuple[bool, str | None, str | None, list[str]]:
         import pytesseract
 
         h, w = card_bgr.shape[:2]
@@ -182,13 +184,23 @@ class BangladeshNIDScreeningService:
 
         cfg = f"--tessdata-dir {self.tessdata_dir} --oem 1 --psm 6"
         try:
-            text_rgb = pytesseract.image_to_string(resized, lang="eng+ben", config=cfg)
             text_enh = pytesseract.image_to_string(enhanced, lang="eng+ben", config=cfg)
         except Exception as exc:
             logger.error("tesseract_ocr_failed", error=str(exc))
             raise VerificationUnavailableException() from exc
 
-        return f"{text_rgb}\n{text_enh}"
+        text_ok, card_format, nid_masked, signals = self._evaluate_nid_text(text_enh)
+        if text_ok:
+            return text_ok, card_format, nid_masked, signals
+
+        # Fallback pass on RGB image only if enhanced grayscale lacked all signals
+        try:
+            text_rgb = pytesseract.image_to_string(resized, lang="eng+ben", config=cfg)
+        except Exception as exc:
+            logger.error("tesseract_ocr_failed", error=str(exc))
+            raise VerificationUnavailableException() from exc
+
+        return self._evaluate_nid_text(f"{text_rgb}\n{text_enh}")
 
     def _evaluate_nid_text(self, raw_text: str) -> tuple[bool, str | None, str | None, list[str]]:
         """
@@ -369,8 +381,7 @@ class BangladeshNIDScreeningService:
             )
 
         # 3. Screen OCR signals (Bangla + English) BEFORE trusting any face
-        raw_ocr_text = self._run_local_ocr(card_roi)
-        text_ok, card_format, nid_masked, signals = self._evaluate_nid_text(raw_ocr_text)
+        text_ok, card_format, nid_masked, signals = self._run_local_ocr_and_evaluate(card_roi)
         if not text_ok:
             logger.info(
                 "nid_document_rejected_ocr",

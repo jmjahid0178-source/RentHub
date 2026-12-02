@@ -3,7 +3,10 @@
 import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Shield, Lock, Trash2, CheckCircle2, Loader2, Server } from "lucide-react";
-import { identityVerificationApi } from "@/features/identity-verification/api/identityVerificationApi";
+import {
+  identityVerificationApi,
+  extractVerificationError,
+} from "@/features/identity-verification/api/identityVerificationApi";
 
 function ConsentContent() {
   const router = useRouter();
@@ -33,12 +36,12 @@ function ConsentContent() {
       await identityVerificationApi.recordConsent();
       router.push("/verify-identity/document");
     } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string; message?: string } } })?.response?.data
-          ?.detail ||
-        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
-        "Unable to initialize verification session. Please try again.";
-      setError(detail);
+      setError(
+        extractVerificationError(
+          err,
+          "Unable to initialize verification session. Please try again."
+        )
+      );
     } finally {
       setSubmitting(false);
     }
