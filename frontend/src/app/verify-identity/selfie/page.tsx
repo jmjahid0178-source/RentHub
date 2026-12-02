@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   identityVerificationApi,
+  extractVerificationError,
   ChallengeInfo,
 } from "@/features/identity-verification/api/identityVerificationApi";
 
@@ -89,19 +90,21 @@ function SelfieContent() {
       } catch (err: unknown) {
         if (!active) return;
         setLoadingChallenge(false);
-        const resp = (err as { response?: { status?: number; data?: { detail?: string } } })
-          ?.response;
-        if (resp?.status === 503) {
-          setError("Verification temporarily unavailable.");
-        } else if (resp?.status === 400) {
+        const resp = (err as { response?: { status?: number } })?.response;
+        if (resp?.status === 400) {
           setDocumentRequiredError(true);
           setError(
-            resp?.data?.detail ||
+            extractVerificationError(
+              err,
               "Bangladesh NID document screening must pass before opening the camera."
+            )
           );
         } else {
           setError(
-            "Unable to start camera or verification challenge. Please allow camera access and try again."
+            extractVerificationError(
+              err,
+              "Unable to start camera or verification challenge. Please allow camera access and try again."
+            )
           );
         }
       }
@@ -166,17 +169,12 @@ function SelfieContent() {
       await identityVerificationApi.complete(challenge.session_id);
       router.push("/verify-identity/result");
     } catch (err: unknown) {
-      const resp = (err as { response?: { status?: number; data?: { detail?: string; message?: string } } })
-        ?.response;
-      if (resp?.status === 503) {
-        setError("Verification temporarily unavailable.");
-      } else {
-        setError(
-          resp?.data?.detail ||
-            resp?.data?.message ||
-            "Liveness submission failed. Please restart from NID screening."
-        );
-      }
+      setError(
+        extractVerificationError(
+          err,
+          "Liveness submission failed. Please restart from NID screening."
+        )
+      );
       setCapturing(false);
       setCaptureProgress("");
     }

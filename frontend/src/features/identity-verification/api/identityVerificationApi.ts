@@ -121,6 +121,7 @@ export const identityVerificationApi = {
     }
     const res = await apiClient.post(`${BASE}/document`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 90_000,
     });
     return res.data;
   },
@@ -141,18 +142,51 @@ export const identityVerificationApi = {
     formData.append("challenge_nonce", challengeNonce);
     const res = await apiClient.post(`${BASE}/selfie`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 90_000,
     });
     return res.data;
   },
 
   /** Finalize server-side SFace comparison & decision */
   complete: async (sessionId?: string | null): Promise<CompleteResult> => {
-    const res = await apiClient.post(`${BASE}/complete`, {
-      session_id: sessionId ?? null,
-    });
+    const res = await apiClient.post(
+      `${BASE}/complete`,
+      {
+        session_id: sessionId ?? null,
+      },
+      { timeout: 90_000 }
+    );
     return res.data;
   },
 };
+
+export function extractVerificationError(err: unknown, fallback: string): string {
+  const axiosErr = err as {
+    code?: string;
+    message?: string;
+    response?: {
+      status?: number;
+      data?: {
+        detail?: string;
+        message?: string;
+        error?: { code?: string; message?: string };
+      };
+    };
+  };
+  const resp = axiosErr?.response;
+  if (resp?.status === 503) {
+    return "Verification temporarily unavailable.";
+  }
+  if (axiosErr?.code === "ECONNABORTED") {
+    return "Verification request timed out while processing on server. Please try again in a moment.";
+  }
+  return (
+    resp?.data?.error?.message ||
+    resp?.data?.detail ||
+    resp?.data?.message ||
+    fallback
+  );
+}
 
 // ── Admin Read-Only Audit API ──────────────────────────────────────────────
 
