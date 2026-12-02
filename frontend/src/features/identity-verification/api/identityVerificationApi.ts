@@ -180,12 +180,17 @@ export function extractVerificationError(err: unknown, fallback: string): string
   if (axiosErr?.code === "ECONNABORTED") {
     return "Verification request timed out while processing on server. Please try again in a moment.";
   }
-  return (
+  if (!resp) {
+    return `Unable to reach verification server (${axiosErr?.message || "network or CORS interruption — backend may be waking up or out of memory"}). Please try again in 30 seconds.`;
+  }
+  const serverMessage =
     resp?.data?.error?.message ||
     resp?.data?.detail ||
-    resp?.data?.message ||
-    fallback
-  );
+    resp?.data?.message;
+  if (serverMessage) {
+    return serverMessage;
+  }
+  return `Server returned HTTP ${resp.status} while processing verification. ${fallback}`;
 }
 
 // ── Admin Read-Only Audit API ──────────────────────────────────────────────
