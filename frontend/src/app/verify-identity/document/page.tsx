@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   FileText,
@@ -32,13 +32,128 @@ function isAcceptedImageFile(file: File): boolean {
   return allowedMimes.includes(mime) || isAllowedExt;
 }
 
+function isHeicFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  const name = (file.name || "").toLowerCase();
+  return mime.includes("heic") || mime.includes("heif") || /\.(heic|heif)$/i.test(name);
+}
+
+/**
+ * Downscale any browser-decodable Blob to max 1400px JPEG so uploads are ~200KB
+ * and preview cleanly in every browser.
+ */
+async function compressBlobToJpeg(blob: Blob, originalName: string): Promise<{ file: File; previewUrl: string }> {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Browser failed to decode image"));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 1400;
+    const scale = Math.max(img.naturalWidth, img.naturalHeight) > maxDim
+      ? maxDim / Math.max(img.naturalWidth, img.naturalHeight)
+      : 1;
+    const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
+    const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return {
+        file: new File([blob], originalName.replace(/\.(heic|heif)$/i, ".jpg"), {
+          type: blob.type || "image/jpeg",
+        }),
+        previewUrl: objectUrl,
+      };
+    }
+
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const jpegBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.88)
+    );
+    if (!jpegBlob) {
+      return {
+        file: new File([blob], originalName, { type: blob.type || "image/jpeg" }),
+        previewUrl: objectUrl,
+      };
+    }
+
+    URL.revokeObjectURL(objectUrl);
+    const cleanName = originalName.replace(/\.[^.]+$/, "") + ".jpg";
+    const jpegFile = new File([jpegBlob], cleanName, { type: "image/jpeg" });
+    return {
+      file: jpegFile,
+      previewUrl: URL.createObjectURL(jpegBlob),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+/**
+ * Convert HEIC/HEIF to JPEG in-browser via heic2any for universal preview + fast upload.
+ * Falls back to uploading the raw HEIC file (decoded by backend pillow-heif) if conversion fails.
+ */
+async function prepareImageForUpload(
+  rawFile: File
+): Promise<{ file: File; previewUrl: string | null; previewUnsupported: boolean }> {
+  let workingBlob: Blob = rawFile;
+
+  if (isHeicFile(rawFile)) {
+    try {
+      const mod = await import("heic2any");
+      const heic2any = (mod.default ?? mod) as (opts: {
+        blob: Blob;
+        toType?: string;
+        quality?: number;
+      }) => Promise<Blob | Blob[]>;
+      const converted = await heic2any({
+        blob: rawFile,
+        toType: "image/jpeg",
+        quality: 0.88,
+      });
+      workingBlob = Array.isArray(converted) ? converted[0] : converted;
+    } catch {
+      // Fallback: let Safari render if native, otherwise show HEIC ready box and decode on backend
+      const readerUrl = await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(rawFile);
+      });
+      return { file: rawFile, previewUrl: readerUrl, previewUnsupported: false };
+    }
+  }
+
+  try {
+    const { file, previewUrl } = await compressBlobToJpeg(workingBlob, rawFile.name);
+    return { file, previewUrl, previewUnsupported: false };
+  } catch {
+    return {
+      file: new File([workingBlob], rawFile.name.replace(/\.(heic|heif)$/i, ".jpg"), {
+        type: workingBlob.type || "image/jpeg",
+      }),
+      previewUrl: URL.createObjectURL(workingBlob),
+      previewUnsupported: false,
+    };
+  }
+}
+
 interface SideSlotProps {
   id: string;
   label: string;
   subtitle: string;
   file: File | null;
+  displayName: string | null;
   previewUrl: string | null;
   previewUnsupported: boolean;
+  preparing: boolean;
   onSelect: (file: File) => void;
   onReset: () => void;
   onPreviewError: () => void;
@@ -50,8 +165,10 @@ function NIDSideCard({
   label,
   subtitle,
   file,
+  displayName,
   previewUrl,
   previewUnsupported,
+  preparing,
   onSelect,
   onReset,
   onPreviewError,
@@ -74,7 +191,14 @@ function NIDSideCard({
         className="hidden"
       />
 
-      {!file || !previewUrl ? (
+      {preparing ? (
+        <div className="border-2 border-dashed border-indigo-300 rounded-2xl p-6 flex flex-col items-center justify-center gap-2.5 text-center bg-indigo-50/40 min-h-[190px]">
+          <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+          <p className="text-xs font-semibold text-indigo-800">
+            Converting &amp; preparing image preview...
+          </p>
+        </div>
+      ) : !file || !previewUrl ? (
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -107,11 +231,11 @@ function NIDSideCard({
               src={previewUrl}
               alt={label}
               onError={onPreviewError}
-              className="w-full h-44 object-contain bg-slate-100 mx-auto"
+              className="w-full h-48 object-contain bg-slate-100 mx-auto"
             />
           )}
           <div className="px-3.5 py-2 bg-white border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 gap-2">
-            <span className="truncate">{file.name}</span>
+            <span className="truncate">{displayName || file.name}</span>
             <button
               type="button"
               onClick={onReset}
@@ -132,36 +256,56 @@ export default function VerifyIdentityDocumentPage() {
   const backInputRef = useRef<HTMLInputElement | null>(null);
 
   const [frontFile, setFrontFile] = useState<File | null>(null);
+  const [frontName, setFrontName] = useState<string | null>(null);
   const [frontPreview, setFrontPreview] = useState<string | null>(null);
   const [frontUnsupported, setFrontUnsupported] = useState(false);
+  const [frontPreparing, setFrontPreparing] = useState(false);
 
   const [backFile, setBackFile] = useState<File | null>(null);
+  const [backName, setBackName] = useState<string | null>(null);
   const [backPreview, setBackPreview] = useState<string | null>(null);
   const [backUnsupported, setBackUnsupported] = useState(false);
+  const [backPreparing, setBackPreparing] = useState(false);
 
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSelectSide = (side: "front" | "back", file: File) => {
-    if (!isAcceptedImageFile(file)) {
+  useEffect(() => {
+    identityVerificationApi.warmup();
+  }, []);
+
+  const handleSelectSide = async (side: "front" | "back", rawFile: File) => {
+    if (!isAcceptedImageFile(rawFile)) {
       setError("Please choose a JPEG, PNG, WebP, or HEIC photo of your Bangladesh NID.");
       return;
     }
+
     setError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = typeof reader.result === "string" ? reader.result : null;
+    if (side === "front") {
+      setFrontPreparing(true);
+      setFrontName(rawFile.name);
+    } else {
+      setBackPreparing(true);
+      setBackName(rawFile.name);
+    }
+
+    try {
+      const prepared = await prepareImageForUpload(rawFile);
       if (side === "front") {
-        setFrontFile(file);
-        setFrontPreview(url);
-        setFrontUnsupported(false);
+        if (frontPreview?.startsWith("blob:")) URL.revokeObjectURL(frontPreview);
+        setFrontFile(prepared.file);
+        setFrontPreview(prepared.previewUrl);
+        setFrontUnsupported(prepared.previewUnsupported);
       } else {
-        setBackFile(file);
-        setBackPreview(url);
-        setBackUnsupported(false);
+        if (backPreview?.startsWith("blob:")) URL.revokeObjectURL(backPreview);
+        setBackFile(prepared.file);
+        setBackPreview(prepared.previewUrl);
+        setBackUnsupported(prepared.previewUnsupported);
       }
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      if (side === "front") setFrontPreparing(false);
+      else setBackPreparing(false);
+    }
   };
 
   const handleUpload = async () => {
@@ -207,7 +351,7 @@ export default function VerifyIdentityDocumentPage() {
             Upload Front &amp; Back of Your Bangladesh NID
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Upload clear photos of both sides of your National ID Card. We will automatically extract your card details so you can recheck them in the next step.
+            Upload clear photos of both sides of your National ID Card. We will automatically extract your card details via OCR so you can recheck them in the next step.
           </p>
         </div>
       </div>
@@ -218,11 +362,15 @@ export default function VerifyIdentityDocumentPage() {
           label="NID Front Side"
           subtitle="Upload Front of NID Card"
           file={frontFile}
+          displayName={frontName}
           previewUrl={frontPreview}
           previewUnsupported={frontUnsupported}
+          preparing={frontPreparing}
           onSelect={(f) => handleSelectSide("front", f)}
           onReset={() => {
+            if (frontPreview?.startsWith("blob:")) URL.revokeObjectURL(frontPreview);
             setFrontFile(null);
+            setFrontName(null);
             setFrontPreview(null);
             setFrontUnsupported(false);
             if (frontInputRef.current) frontInputRef.current.value = "";
@@ -236,11 +384,15 @@ export default function VerifyIdentityDocumentPage() {
           label="NID Back Side"
           subtitle="Upload Back of NID Card"
           file={backFile}
+          displayName={backName}
           previewUrl={backPreview}
           previewUnsupported={backUnsupported}
+          preparing={backPreparing}
           onSelect={(f) => handleSelectSide("back", f)}
           onReset={() => {
+            if (backPreview?.startsWith("blob:")) URL.revokeObjectURL(backPreview);
             setBackFile(null);
+            setBackName(null);
             setBackPreview(null);
             setBackUnsupported(false);
             if (backInputRef.current) backInputRef.current.value = "";
@@ -260,7 +412,7 @@ export default function VerifyIdentityDocumentPage() {
       <button
         type="button"
         onClick={handleUpload}
-        disabled={uploading || !frontFile || !backFile}
+        disabled={uploading || frontPreparing || backPreparing || !frontFile || !backFile}
         className="w-full py-3 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
       >
         {uploading ? (

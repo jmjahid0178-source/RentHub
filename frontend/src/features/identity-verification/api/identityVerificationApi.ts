@@ -71,6 +71,11 @@ export const identityVerificationApi = {
     return res.data;
   },
 
+  /** Pre-warm Render backend container silently before uploads */
+  warmup: () => {
+    apiClient.get("/health", { timeout: 60_000 }).catch(() => {});
+  },
+
   /** Step 1: Record explicit consent */
   recordConsent: async () => {
     const res = await apiClient.post(`${BASE}/consent`, { consent_given: true });
@@ -87,7 +92,7 @@ export const identityVerificationApi = {
     formData.append("back_file", backFile);
     const res = await apiClient.post(`${BASE}/documents`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
-      timeout: 90_000,
+      timeout: 120_000,
     });
     return res.data;
   },
@@ -110,7 +115,7 @@ export const identityVerificationApi = {
     formData.append("labels", JSON.stringify(labels));
     const res = await apiClient.post(`${BASE}/selfie`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
-      timeout: 90_000,
+      timeout: 120_000,
     });
     return res.data;
   },
