@@ -85,6 +85,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS gps_tracking_enabled BOOLEAN NOT NULL DEFAULT false",
                     "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS gps_fee_rate NUMERIC(5, 2) NOT NULL DEFAULT 0.0",
                     "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS gps_fee_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.0",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS session_id VARCHAR(64)",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS document_screened BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS card_format VARCHAR(40)",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS liveness_challenge_nonce VARCHAR(128)",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS id_photo_matched BOOLEAN NOT NULL DEFAULT false",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS verification_outcome VARCHAR(40)",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS decision_reason TEXT",
+                    "ALTER TABLE identity_verifications ALTER COLUMN document_type TYPE VARCHAR(40)",
+                    "ALTER TABLE identity_verifications ALTER COLUMN verification_method TYPE VARCHAR(60)",
+                    "ALTER TABLE identity_verifications ALTER COLUMN verification_version TYPE VARCHAR(20)",
                 ):
                     await conn.execute(text(ddl))
         logger.info("database_schema_synced")

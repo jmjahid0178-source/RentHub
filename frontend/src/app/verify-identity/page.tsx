@@ -2,71 +2,80 @@
 
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { identityVerificationApi } from "@/features/identity-verification/api/identityVerificationApi";
-import { useAuthStore } from "@/features/auth/authStore";
-import { AlreadyVerifiedCard } from "@/features/identity-verification/components/AlreadyVerifiedCard";
+import { Loader2 } from "lucide-react";
+import {
+  identityVerificationApi,
+  VerificationStatus,
+} from "@/features/identity-verification/api/identityVerificationApi";
+import AlreadyVerifiedCard from "./AlreadyVerifiedCard";
 
-function VerifyIdentityGateContent() {
+function EntryContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const { user, setUser } = useAuthStore();
-  const returnUrl = searchParams.get("returnUrl") || (typeof window !== "undefined" ? sessionStorage.getItem("renthub_verify_return_url") : null);
+  const params = useSearchParams();
+  const returnUrl = params.get("returnUrl");
 
-  const [isVerified, setIsVerified] = useState<boolean>(
-    user?.identity_verification_status === "VERIFIED" || user?.is_identity_verified === true
-  );
-  const [loading, setLoading] = useState(true);
+  const [verifiedState, setVerifiedState] = useState<VerificationStatus | null>(null);
 
   useEffect(() => {
     if (returnUrl && typeof window !== "undefined") {
       sessionStorage.setItem("renthub_verify_return_url", returnUrl);
     }
-    const queryParam = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : "";
 
-    // If local state already indicates verified, do not query or navigate to consent
-    if (user?.identity_verification_status === "VERIFIED" || user?.is_identity_verified === true) {
-      setIsVerified(true);
-      setLoading(false);
-      return;
-    }
-
+    let active = true;
     identityVerificationApi
-      .start()
-      .then((data) => {
-        const status = data.status;
-        if (status === "VERIFIED") {
-          if (user) {
-            setUser({ ...user, identity_verification_status: "VERIFIED", is_identity_verified: true });
-          }
-          setIsVerified(true);
-          setLoading(false);
-        } else if (data.consent_given) {
-          router.replace(`/verify-identity/document${queryParam}`);
+      .getStatus()
+      .then((res) => {
+        if (!active) return;
+        if (res.status === "VERIFIED") {
+          setVerifiedState(res);
+          return;
+        }
+        const qs = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : "";
+        if (res.consent_given) {
+          router.replace("/verify-identity/document");
         } else {
-          router.replace(`/verify-identity/consent${queryParam}`);
+          router.replace(`/verify-identity/consent${qs}`);
         }
       })
       .catch(() => {
-        router.replace(`/verify-identity/consent${queryParam}`);
+        if (!active) return;
+        const qs = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : "";
+        router.replace(`/verify-identity/consent${qs}`);
       });
-  }, [router, returnUrl, user, setUser]);
 
-  if (isVerified) {
-    return <AlreadyVerifiedCard returnUrl={returnUrl} />;
+    return () => {
+      active = false;
+    };
+  }, [router, returnUrl]);
+
+  if (verifiedState) {
+    return (
+      <AlreadyVerifiedCard
+        returnUrl={returnUrl}
+        verificationVersion={verifiedState.verification_version}
+        idPhotoMatched={verifiedState.id_photo_matched}
+      />
+    );
   }
 
   return (
-    <div className="flex flex-col items-center justify-center py-24 gap-4">
-      <div className="w-10 h-10 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin" />
-      <p className="text-slate-500 text-sm">Checking your verification status…</p>
+    <div className="flex flex-col items-center justify-center py-24 gap-3">
+      <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+      <p className="text-sm text-slate-600">Checking verification status...</p>
     </div>
   );
 }
 
-export default function VerifyIdentityGatePage() {
+export default function VerifyIdentityEntryPage() {
   return (
-    <Suspense fallback={<div className="flex items-center justify-center py-24"><div className="w-10 h-10 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin" /></div>}>
-      <VerifyIdentityGateContent />
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center py-24">
+          <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+        </div>
+      }
+    >
+      <EntryContent />
     </Suspense>
   );
 }

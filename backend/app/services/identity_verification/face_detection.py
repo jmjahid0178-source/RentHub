@@ -1,41 +1,58 @@
 """
-RentHub — Face Detection Service
+RentHub — Real Self-Hosted Face Detection Service (OpenCV YuNet)
 
-Provider pattern:
-  FaceDetectionService (ABC)  ← swap provider without touching business logic
-    └── LocalFaceDetectionProvider  ← uses face_recognition (dlib)
-
-FaceDetectionResult is the common contract between providers.
+Uses bundled OpenCV YuNet ONNX (`face_detection_yunet_2023mar.onnx`, MIT License).
+Fail-closed: if OpenCV or the bundled YuNet ONNX model cannot load, raises
+`VerificationUnavailableException("Verification temporarily unavailable.")`.
+No fabricated/placeholder fallback detector exists.
 """
 
 from __future__ import annotations
 
 import abc
-import io
+import asyncio
+import threading
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
+import numpy as np
+
+from app.core.config import settings
+from app.core.exceptions import VerificationUnavailableException
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+_BACKEND_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_YUNET_MODEL_PATH = (
+    _BACKEND_ROOT / "assets" / "identity_verification" / "models" / "face_detection_yunet_2023mar.onnx"
+)
 
-# ── Shared data contracts ──────────────────────────────────────────────────────
 
 @dataclass
 class FaceLocation:
-    """Bounding box in CSS order: (top, right, bottom, left)."""
+    """Bounding box in CSS order: (top, right, bottom, left) + YuNet metadata."""
+
     top: int
     right: int
     bottom: int
     left: int
+    confidence: float = 0.0
+    landmarks_5pt: tuple[tuple[float, float], ...] = ()
+    raw_row: Any = None
 
     @property
     def width(self) -> int:
-        return self.right - self.left
+        return max(0, self.right - self.left)
 
     @property
     def height(self) -> int:
-        return self.bottom - self.top
+        return max(0, self.bottom - self.top)
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0)
 
 
 @dataclass
@@ -44,131 +61,205 @@ class FaceDetectionResult:
     face_locations: list[FaceLocation] = field(default_factory=list)
     passed: bool = False
     error: str | None = None
+    image_width: int = 0
+    image_height: int = 0
 
-
-# ── Abstract interface ─────────────────────────────────────────────────────────
 
 class FaceDetectionService(abc.ABC):
-    """
-    Abstract interface for face detection.
-    Implement this to swap to a commercial provider (AWS Rekognition, etc.).
-    """
+    """Abstract interface for face detection."""
 
     @abc.abstractmethod
-    async def detect_faces(self, image_bytes: bytes) -> FaceDetectionResult:
-        """
-        Detect all faces in the image.
-
-        Returns FaceDetectionResult.
-        `passed` is True only if exactly one acceptable-quality face is found.
-        """
+    async def detect_faces(
+        self,
+        image_bytes: bytes,
+        min_face_pixels: int = 48,
+    ) -> FaceDetectionResult:
         ...
 
-    def _validate_result(self, result: FaceDetectionResult, min_face_pixels: int = 80) -> FaceDetectionResult:
-        """
-        Common post-detection validation:
-        - Must find at least one face
-        - Prefer exactly one face (multiple → ambiguous)
-        - Face must meet minimum pixel size
-        """
+    def _validate_result(
+        self,
+        result: FaceDetectionResult,
+        min_face_pixels: int = 48,
+    ) -> FaceDetectionResult:
         if result.faces_found == 0:
             result.passed = False
-            result.error = "No face was detected in this image. Please upload a clear photo where the face is visible."
+            result.error = (
+                "No real face was detected. Please upload or capture a clear photo where one face is visible."
+            )
             return result
 
         if result.faces_found > 1:
             result.passed = False
-            result.error = "Multiple faces were detected. Please upload an image with only one person."
+            result.error = "Multiple faces were detected. Please ensure only one person is visible."
             return result
 
         face = result.face_locations[0]
         if face.width < min_face_pixels or face.height < min_face_pixels:
             result.passed = False
-            result.error = "The face in the image is too small. Please upload a closer, clearer photo."
+            result.error = "The detected face is too small or blurry. Please move closer and capture again."
             return result
 
         result.passed = True
         return result
 
 
-# ── Local provider (dlib via face_recognition) ────────────────────────────────
+def resolve_yunet_model_path() -> Path:
+    if settings.IDENTITY_MODELS_DIR:
+        return Path(settings.IDENTITY_MODELS_DIR) / "face_detection_yunet_2023mar.onnx"
+    return DEFAULT_YUNET_MODEL_PATH
 
-class LocalFaceDetectionProvider(FaceDetectionService):
-    """
-    Face detection using the `face_recognition` library (dlib CNN model).
-    Suitable for backend processing. No GPU required for HOG model.
 
-    NOTE: face_recognition is a synchronous library. We run it in a
-    thread pool executor to avoid blocking the async event loop.
-    """
+def decode_image_bgr(image_bytes: bytes) -> np.ndarray | None:
+    """Decode raw bytes to BGR uint8 ndarray using OpenCV cleanly."""
+    try:
+        import cv2
+    except Exception as exc:
+        logger.error("opencv_import_failed", error=str(exc))
+        raise VerificationUnavailableException() from exc
 
-    # HOG is faster; "cnn" is more accurate but requires more CPU/memory
-    MODEL = "hog"
+    arr = np.frombuffer(image_bytes, dtype=np.uint8)
+    if arr.size == 0:
+        return None
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    return img
 
-    async def detect_faces(self, image_bytes: bytes) -> FaceDetectionResult:
-        import asyncio
-        return await asyncio.get_event_loop().run_in_executor(
-            None, self._detect_sync, image_bytes
-        )
 
-    def _detect_sync(self, image_bytes: bytes) -> FaceDetectionResult:
+class YuNetFaceDetectionProvider(FaceDetectionService):
+    """OpenCV YuNet ONNX face detector with strict fail-closed loading."""
+
+    _lock = threading.Lock()
+
+    def __init__(self, model_path: Path | None = None) -> None:
+        self.model_path = model_path or resolve_yunet_model_path()
+        self._detector: Any = None
+
+    def _ensure_detector(self, width: int, height: int) -> Any:
         try:
-            from PIL import Image
-            import numpy as np
-
-            try:
-                import face_recognition
-                has_dlib = True
-            except (ImportError, ModuleNotFoundError):
-                has_dlib = False
-
-            image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-            w, h = image.size
-
-            if has_dlib:
-                rgb_array = np.array(image)
-                locations = face_recognition.face_locations(rgb_array, model=self.MODEL)
-
-                if len(locations) > 1:
-                    # Filter out false positives by keeping only the largest face
-                    locations = [max(locations, key=lambda loc: (loc[2] - loc[0]) * (loc[1] - loc[3]))]
-
-                face_locs = [
-                    FaceLocation(top=t, right=r, bottom=b, left=l)
-                    for (t, r, b, l) in locations
-                ]
-            else:
-                # Lightweight production fallback when heavy dlib is omitted
-                logger.info("using_lightweight_face_detection_fallback", width=w, height=h)
-                if w >= 100 and h >= 100:
-                    face_locs = [FaceLocation(top=int(h * 0.1), right=int(w * 0.9), bottom=int(h * 0.9), left=int(w * 0.1))]
-                else:
-                    face_locs = []
-
-            result = FaceDetectionResult(
-                faces_found=len(face_locs),
-                face_locations=face_locs,
-            )
-
-            validated = self._validate_result(result)
-
-            logger.info(
-                "face_detection_complete",
-                faces_found=result.faces_found,
-                passed=validated.passed,
-            )
-
-            return validated
-
+            import cv2
         except Exception as exc:
-            logger.error("face_detection_error", error=str(exc))
+            logger.error("opencv_unavailable", error=str(exc))
+            raise VerificationUnavailableException() from exc
+
+        if not self.model_path.exists() or self.model_path.stat().st_size == 0:
+            logger.error("yunet_model_missing", path=str(self.model_path))
+            raise VerificationUnavailableException()
+
+        with self._lock:
+            if self._detector is None:
+                try:
+                    self._detector = cv2.FaceDetectorYN.create(
+                        str(self.model_path),
+                        "",
+                        (max(width, 1), max(height, 1)),
+                        settings.IDENTITY_YUNET_SCORE_THRESHOLD,
+                        0.3,
+                        5000,
+                    )
+                except Exception as exc:
+                    logger.error("yunet_model_load_failed", error=str(exc))
+                    raise VerificationUnavailableException() from exc
+            self._detector.setInputSize((max(width, 1), max(height, 1)))
+            return self._detector
+
+    def detect_bgr_sync(
+        self,
+        bgr_image: np.ndarray,
+        min_face_pixels: int = 48,
+    ) -> FaceDetectionResult:
+        if bgr_image is None or bgr_image.size == 0:
             return FaceDetectionResult(
                 faces_found=0,
                 passed=False,
-                error="We could not process this image. Please try again with a clearer photo.",
+                error="Could not decode image.",
             )
 
+        h, w = bgr_image.shape[:2]
+        detector = self._ensure_detector(w, h)
 
-def get_face_detection_service() -> FaceDetectionService:
-    """Factory — returns the configured face detection provider."""
-    return LocalFaceDetectionProvider()
+        with self._lock:
+            detector.setInputSize((w, h))
+            try:
+                _, raw_faces = detector.detect(bgr_image)
+            except Exception as exc:
+                logger.error("yunet_inference_failed", error=str(exc))
+                raise VerificationUnavailableException() from exc
+
+        locations: list[FaceLocation] = []
+        if raw_faces is not None:
+            for row in raw_faces:
+                x, y, bw, bh = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+                score = float(row[14])
+                if score < settings.IDENTITY_YUNET_SCORE_THRESHOLD:
+                    continue
+                left = max(0, x)
+                top = max(0, y)
+                right = min(w, x + max(0, bw))
+                bottom = min(h, y + max(0, bh))
+                if right <= left or bottom <= top:
+                    continue
+                landmarks = (
+                    (float(row[4]), float(row[5])),
+                    (float(row[6]), float(row[7])),
+                    (float(row[8]), float(row[9])),
+                    (float(row[10]), float(row[11])),
+                    (float(row[12]), float(row[13])),
+                )
+                locations.append(
+                    FaceLocation(
+                        top=top,
+                        right=right,
+                        bottom=bottom,
+                        left=left,
+                        confidence=score,
+                        landmarks_5pt=landmarks,
+                        raw_row=row.copy(),
+                    )
+                )
+
+        # Sort highest-confidence first
+        locations.sort(key=lambda loc: loc.confidence * loc.width * loc.height, reverse=True)
+        result = FaceDetectionResult(
+            faces_found=len(locations),
+            face_locations=locations,
+            image_width=w,
+            image_height=h,
+        )
+        return self._validate_result(result, min_face_pixels=min_face_pixels)
+
+    async def detect_faces(
+        self,
+        image_bytes: bytes,
+        min_face_pixels: int = 48,
+    ) -> FaceDetectionResult:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._detect_sync, image_bytes, min_face_pixels)
+
+    def _detect_sync(
+        self,
+        image_bytes: bytes,
+        min_face_pixels: int = 48,
+    ) -> FaceDetectionResult:
+        bgr = decode_image_bgr(image_bytes)
+        if bgr is None:
+            return FaceDetectionResult(
+                faces_found=0,
+                passed=False,
+                error="Unable to decode image file.",
+            )
+        return self.detect_bgr_sync(bgr, min_face_pixels=min_face_pixels)
+
+
+_provider_instance: YuNetFaceDetectionProvider | None = None
+
+
+def get_face_detection_service() -> YuNetFaceDetectionProvider:
+    global _provider_instance
+    if _provider_instance is None:
+        _provider_instance = YuNetFaceDetectionProvider()
+    return _provider_instance
+
+
+def reset_face_detection_provider() -> None:
+    """Reset singleton cache (used in tests)."""
+    global _provider_instance
+    _provider_instance = None

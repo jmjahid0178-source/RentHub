@@ -1,23 +1,22 @@
 """
-RentHub — Private Storage Service for Identity Verification
+RentHub — Private Transient Storage for Identity Verification
 
-Wraps the existing StorageBackend to provide identity-verification-specific
-private file storage. Files are stored in a subdirectory that is NOT served
-via the public /uploads static mount.
-
-IMPORTANT: Identity verification images must NEVER be publicly accessible.
-They are served only through authenticated API endpoints.
+Stores identity verification evidence OUTSIDE all publicly served directories
+(e.g. outside `LOCAL_STORAGE_PATH` / `/uploads`).
 
 Directory layout:
-  uploads/
-  ├── products/           ← public, served by /uploads static mount
-  ├── users/              ← public
-  └── private/
-      └── identity-verification/   ← PRIVATE, no static URL
+  private_storage/
+  └── identity_verification/      <- NEVER statically mounted
+      └── <session_id>/         <- Transient attempt folder (wiped on finish/fail/expiry)
+          ├── doc_portrait_<uuid>.png
+          └── selfie_<uuid>.jpg
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import time
 import uuid
 from pathlib import Path
 
@@ -28,7 +27,6 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Allowed MIME types for identity documents
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -43,89 +41,162 @@ EXTENSION_MAP = {
     "image/webp": ".webp",
 }
 
-PRIVATE_SUBFOLDER = "private/identity-verification"
-
 
 class PrivateStorageService:
     """
-    Handles private file storage for identity verification documents and selfies.
+    Handles transient, non-public filesystem storage for identity verification.
 
-    Unlike the public StorageBackend, files here are:
-    - Stored under a private subdirectory
-    - NOT accessible via static file URL
-    - Served only via authenticated API endpoints with authorization checks
+    Security invariants:
+    - Root MUST NOT reside inside `LOCAL_STORAGE_PATH` (which is served via `/uploads`).
+    - All paths are sanitized against path traversal.
+    - Evidence is scoped to a short-lived `session_id` and deleted on completion,
+      failure, restart, or TTL expiry.
     """
 
-    def __init__(self) -> None:
-        self.base_path = Path(settings.LOCAL_STORAGE_PATH) / "private" / "identity-verification"
+    def __init__(self, base_path: str | Path | None = None) -> None:
+        raw_private = Path(base_path or settings.IDENTITY_PRIVATE_STORAGE_PATH)
+        public_root = Path(settings.LOCAL_STORAGE_PATH).resolve()
+        resolved_private = raw_private.resolve()
+
+        if resolved_private == public_root or public_root in resolved_private.parents:
+            raise RuntimeError(
+                f"Unsafe IDENTITY_PRIVATE_STORAGE_PATH ({resolved_private}): "
+                f"must reside strictly outside public static path ({public_root})."
+            )
+
+        self.base_path = resolved_private
         self.base_path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.base_path, 0o700)
+        except OSError:
+            pass
+
+    def _safe_resolve(self, relative_key: str) -> Path:
+        candidate = (self.base_path / relative_key).resolve()
+        if candidate != self.base_path and self.base_path not in candidate.parents:
+            raise ValueError("Invalid private storage path traversal attempt.")
+        return candidate
+
+    def _session_dir(self, session_id: str | None) -> Path:
+        if not session_id:
+            return self.base_path
+        safe_session = Path(session_id).name
+        if not safe_session or safe_session in (".", ".."):
+            raise ValueError("Invalid session_id for private storage.")
+        target = self._safe_resolve(safe_session)
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(target, 0o700)
+        except OSError:
+            pass
+        return target
 
     async def save_document_image(
         self,
         file_bytes: bytes,
         content_type: str,
+        session_id: str | None = None,
     ) -> str:
-        """
-        Save an NID document image to private storage.
-        Returns the stored filename (UUID-based, no path).
-        """
-        return await self._save(file_bytes, content_type, prefix="doc")
+        """Save transient NID document / cropped portrait inside session folder."""
+        return await self._save(file_bytes, content_type, prefix="doc", session_id=session_id)
 
     async def save_selfie_image(
         self,
         file_bytes: bytes,
         content_type: str = "image/jpeg",
+        session_id: str | None = None,
     ) -> str:
-        """
-        Save a live selfie frame to private storage.
-        Returns the stored filename.
-        """
-        return await self._save(file_bytes, content_type, prefix="selfie")
+        """Save transient selfie frame inside session folder."""
+        return await self._save(file_bytes, content_type, prefix="selfie", session_id=session_id)
 
-    async def load_file(self, filename: str) -> bytes | None:
-        """
-        Load a stored file by filename. Returns bytes or None if not found.
-        """
-        file_path = self.base_path / filename
-        if not file_path.exists():
+    async def load_file(self, relative_key: str) -> bytes | None:
+        """Load transient evidence bytes by relative storage key."""
+        try:
+            file_path = self._safe_resolve(relative_key)
+        except ValueError:
             return None
-
+        if not file_path.exists() or not file_path.is_file():
+            return None
         async with aiofiles.open(file_path, "rb") as f:
             return await f.read()
 
-    async def delete_file(self, filename: str) -> None:
-        """Delete a stored file. Silent if not found."""
-        file_path = self.base_path / filename
+    async def delete_file(self, relative_key: str) -> None:
+        """Delete a stored transient file. Silent if missing."""
         try:
+            file_path = self._safe_resolve(relative_key)
             file_path.unlink(missing_ok=True)
-            logger.info("private_file_deleted", filename=filename)
-        except OSError as exc:
-            logger.error("private_file_delete_error", filename=filename, error=str(exc))
+            logger.info("private_evidence_deleted", session_scoped=True)
+        except (OSError, ValueError) as exc:
+            logger.error("private_evidence_delete_error", error=str(exc))
+
+    async def cleanup_session_dir(self, session_id: str | None) -> None:
+        """Remove an entire transient verification session directory."""
+        if not session_id:
+            return
+        try:
+            safe_session = Path(session_id).name
+            target = self._safe_resolve(safe_session)
+            if target.exists() and target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+                logger.info("private_session_cleaned", session_id=safe_session)
+        except (OSError, ValueError) as exc:
+            logger.error("private_session_cleanup_error", error=str(exc))
+
+    def cleanup_expired_sessions(self, max_age_seconds: int | None = None) -> int:
+        """Delete transient session directories/files older than TTL. Returns count removed."""
+        ttl = (
+            max_age_seconds
+            if max_age_seconds is not None
+            else settings.IDENTITY_SESSION_TTL_MINUTES * 60
+        )
+        now = time.time()
+        removed = 0
+        if not self.base_path.exists():
+            return 0
+        for entry in self.base_path.iterdir():
+            try:
+                age = now - entry.stat().st_mtime
+                if age > ttl:
+                    if entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+        if removed:
+            logger.info("private_expired_sessions_cleaned", removed_count=removed)
+        return removed
 
     def validate_content_type(self, content_type: str) -> bool:
-        """Return True if content_type is an allowed image type."""
         return content_type in ALLOWED_CONTENT_TYPES
 
     def validate_file_size(self, file_bytes: bytes) -> bool:
-        """Return True if file is within the configured size limit."""
         max_bytes = settings.IDENTITY_DOCUMENT_MAX_SIZE_MB * 1024 * 1024
         return len(file_bytes) <= max_bytes
 
-    async def _save(self, file_bytes: bytes, content_type: str, prefix: str) -> str:
+    async def _save(
+        self,
+        file_bytes: bytes,
+        content_type: str,
+        prefix: str,
+        session_id: str | None = None,
+    ) -> str:
         extension = EXTENSION_MAP.get(content_type, ".jpg")
-        filename = f"{prefix}_{uuid.uuid4()}{extension}"
-        file_path = self.base_path / filename
+        filename = f"{prefix}_{uuid.uuid4().hex}{extension}"
+        target_dir = self._session_dir(session_id)
+        file_path = target_dir / filename
 
         async with aiofiles.open(file_path, "wb") as f:
             await f.write(file_bytes)
+        try:
+            os.chmod(file_path, 0o600)
+        except OSError:
+            pass
 
-        logger.info(
-            "private_file_saved",
-            prefix=prefix,
-            filename=filename,
-            size=len(file_bytes),
-        )
-        return filename
+        relative_key = f"{Path(session_id).name}/{filename}" if session_id else filename
+        logger.info("private_evidence_saved", prefix=prefix, size=len(file_bytes))
+        return relative_key
 
 
 def get_private_storage() -> PrivateStorageService:

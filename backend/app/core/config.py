@@ -105,11 +105,22 @@ class Settings(BaseSettings):
 
     # ─── Identity Verification ─────────────────────────────────────────────
     IDENTITY_VERIFICATION_REQUIRED: bool = True
-    FACE_MATCH_THRESHOLD: float = 0.55
-    FACE_MATCH_MANUAL_REVIEW_THRESHOLD: float = 0.45
+    IDENTITY_AUTO_APPROVAL_ENABLED: bool = False  # Disabled until evaluated on representative BD captures
+    FACE_MATCH_THRESHOLD: float = 0.363
+    FACE_MATCH_MANUAL_REVIEW_THRESHOLD: float = 0.28
+    IDENTITY_YUNET_SCORE_THRESHOLD: float = 0.70
+    IDENTITY_SFACE_COSINE_THRESHOLD: float = 0.363
+    IDENTITY_SFACE_INCONCLUSIVE_THRESHOLD: float = 0.32
     IDENTITY_MAX_RETRY_ATTEMPTS: int = 3
     IDENTITY_DATA_RETENTION_DAYS: int = 90
     IDENTITY_DOCUMENT_MAX_SIZE_MB: int = 10
+    IDENTITY_SESSION_TTL_MINUTES: int = 10
+    IDENTITY_LIVENESS_MIN_FRAMES: int = 3
+    IDENTITY_LIVENESS_MAX_FRAMES: int = 10
+    IDENTITY_LIVENESS_MIN_SCORE: float = 0.60
+    IDENTITY_PRIVATE_STORAGE_PATH: str = "private_storage/identity_verification"
+    IDENTITY_MODELS_DIR: str = ""
+    IDENTITY_TESSDATA_DIR: str = ""
     IDENTITY_ENCRYPTION_KEY: str = ""
 
     # ─── GPS Tracking ──────────────────────────────────────────────────────

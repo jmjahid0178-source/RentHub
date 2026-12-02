@@ -5,6 +5,11 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     curl \
     libpq-dev \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-ben \
+    libglib2.0-0 \
+    libgl1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ─── Working directory ─────────────────────────────────────────────────────
@@ -18,8 +23,8 @@ RUN pip install --no-cache-dir --upgrade pip \
 # ─── Copy application code ─────────────────────────────────────────────────
 COPY . .
 
-# ─── Create uploads directory ──────────────────────────────────────────────
-RUN mkdir -p /app/uploads
+# ─── Create uploads and private identity storage directories ───────────────
+RUN mkdir -p /app/uploads /app/private_storage/identity_verification
 
 # ─── Non-root user for security ────────────────────────────────────────────
 RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser
