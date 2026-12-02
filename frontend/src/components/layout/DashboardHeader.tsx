@@ -58,6 +58,7 @@ export default function DashboardHeader() {
     payouts: any[];
   }>({ bookings: [], listings: [], users: [], payouts: [] });
   const searchContainerRef = useRef<HTMLDivElement>(null);
+  const profileDropdownRef = useRef<HTMLDivElement>(null);
 
   const isAdminUser = Boolean(user?.primary_role === "admin" || user?.role_names?.includes("admin"));
   const isOwnerUser = Boolean(user?.is_owner || user?.primary_role === "owner" || user?.role_names?.includes("owner") || isAdminUser);
@@ -128,11 +129,14 @@ export default function DashboardHeader() {
     return () => clearTimeout(timer);
   }, [search, isAdminMode, activeRole, user?.id]);
 
-  // Click outside to close omni-search
+  // Click outside to close omni-search and profile dropdown
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (searchContainerRef.current && !searchContainerRef.current.contains(event.target as Node)) {
         setOmniOpen(false);
+      }
+      if (profileDropdownRef.current && !profileDropdownRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -152,9 +156,10 @@ export default function DashboardHeader() {
   };
 
   const handleSignOut = async () => {
+    setDropdownOpen(false);
     await logout();
     if (typeof window !== "undefined") {
-      window.location.href = "/login";
+      window.location.replace("/login");
     } else {
       router.replace("/login");
     }
@@ -481,7 +486,7 @@ export default function DashboardHeader() {
 
       {/* Avatar dropdown or Guest Auth Buttons */}
       {user ? (
-        <div className="relative">
+        <div className="relative" ref={profileDropdownRef}>
           <button
             onClick={() => setDropdownOpen(!dropdownOpen)}
             className="flex items-center gap-2 pl-2 cursor-pointer"

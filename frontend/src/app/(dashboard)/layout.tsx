@@ -60,6 +60,7 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [mounted, setMounted] = useState(false);
   const [headerSearch, setHeaderSearch] = useState("");
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const handleHeaderSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -496,26 +497,40 @@ export default function DashboardLayout({
 
               {/* Profile Dropdown */}
               <div className="flex items-center gap-3 pl-2 cursor-pointer group relative">
-                <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-slate-700 font-semibold text-sm overflow-hidden border border-slate-200">
-                  {user.avatar_url ? (
-                    <img src={user.avatar_url} alt="Avatar" className="w-full h-full object-cover" />
-                  ) : (
-                    `${user.first_name[0]}${user.last_name[0]}`
-                  )}
-                </div>
-                <div className="hidden sm:block">
-                  <p className="text-slate-900 text-sm font-medium leading-none">{user.first_name} {user.last_name}</p>
-                  <p className="text-slate-500 text-xs mt-1 capitalize">{user.primary_role}</p>
-                </div>
-                <ChevronDown className="w-4 h-4 text-slate-400 hidden sm:block" />
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  className="flex items-center gap-3 cursor-pointer focus:outline-none text-left"
+                >
+                  <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-slate-700 font-semibold text-sm overflow-hidden border border-slate-200">
+                    {user.avatar_url ? (
+                      <img src={user.avatar_url} alt="Avatar" className="w-full h-full object-cover" />
+                    ) : (
+                      `${user.first_name[0]}${user.last_name[0]}`
+                    )}
+                  </div>
+                  <div className="hidden sm:block">
+                    <p className="text-slate-900 text-sm font-medium leading-none">{user.first_name} {user.last_name}</p>
+                    <p className="text-slate-500 text-xs mt-1 capitalize">{user.primary_role}</p>
+                  </div>
+                  <ChevronDown className="w-4 h-4 text-slate-400 hidden sm:block" />
+                </button>
                 
-                {/* Minimal Dropdown (Hidden by default, hover to show) */}
-                <div className="absolute right-0 top-full pt-2 w-48 hidden group-hover:block z-50">
+                {/* Dropdown (Opens on click OR hover) */}
+                <div className={`absolute right-0 top-full pt-2 w-48 z-50 ${profileMenuOpen ? "block" : "hidden group-hover:block"}`}>
                    <div className="bg-white rounded-xl shadow-lg border border-slate-200 py-2">
-                     <Link href="/profile" className="px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
+                     <Link href="/profile" onClick={() => setProfileMenuOpen(false)} className="px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 flex items-center gap-2">
                        <User size={16} /> {dict.header.profile}
                      </Link>
-                     <button onClick={async () => { await logout(); window.location.href = "/login"; }} className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer">
+                     <button
+                       type="button"
+                       onClick={async () => {
+                         setProfileMenuOpen(false);
+                         await logout();
+                         window.location.replace("/login");
+                       }}
+                       className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                     >
                        <LogOut size={16} /> {dict.header.signOut}
                      </button>
                    </div>

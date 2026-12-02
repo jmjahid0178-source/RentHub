@@ -156,9 +156,10 @@ export function CustomerDashboard() {
   };
 
   const handleSignOut = async () => {
+    setProfileMenuOpen(false);
     await logout();
     if (typeof window !== "undefined") {
-      window.location.href = "/login";
+      window.location.replace("/login");
     } else {
       router.replace("/login");
     }

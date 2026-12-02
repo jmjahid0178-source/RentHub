@@ -506,12 +506,12 @@ class AuthService:
 
     # ─── Logout ───────────────────────────────────────────────────────────────
 
-    async def logout(self, raw_refresh_token: str | None, user: User) -> None:
-        """Revoke the current refresh token."""
+    async def logout(self, raw_refresh_token: str | None, user: User | None) -> None:
+        """Revoke the current refresh token (works even if access token expired)."""
         if raw_refresh_token:
             token_hash = RefreshToken.hash_token(raw_refresh_token)
             await self.user_repo.revoke_refresh_token(token_hash)
-        logger.info("user_logged_out", user_id=str(user.id))
+        logger.info("user_logged_out", user_id=str(user.id) if user else None)
 
     # ─── Email Verification ───────────────────────────────────────────────────
 
