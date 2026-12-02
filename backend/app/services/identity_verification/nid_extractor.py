@@ -75,16 +75,26 @@ def _run_ocr_best_effort(bgr: np.ndarray) -> str:
         import pytesseract
 
         h, w = bgr.shape[:2]
-        scale = 1200.0 / max(w, 1)
-        target_w = max(800, min(1400, int(w * scale)))
-        target_h = max(350, int(h * (target_w / max(w, 1))))
-        resized = cv2.resize(bgr, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
+        scale = 960.0 / max(w, 1)
+        target_w = max(720, min(960, int(w * scale)))
+        target_h = max(320, int(h * (target_w / max(w, 1))))
+        resized = cv2.resize(
+            bgr,
+            (target_w, target_h),
+            interpolation=cv2.INTER_AREA if target_w < w else cv2.INTER_CUBIC,
+        )
         gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
         enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
 
         lang = "eng+ben" if (tess_dir / "ben.traineddata").exists() else "eng"
         cfg = f"--tessdata-dir {tess_dir} --oem 1 --psm 6"
-        return pytesseract.image_to_string(enhanced, lang=lang, config=cfg) or ""
+        try:
+            return pytesseract.image_to_string(enhanced, lang=lang, config=cfg, timeout=20) or ""
+        except RuntimeError:
+            # Fallback to fast English-only pass if bilingual LSTM hits CPU timeout on low-CPU tiers
+            if lang != "eng":
+                return pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=10) or ""
+            return ""
     except Exception as exc:
         logger.warning("manual_nid_ocr_skipped", error=str(exc))
         return ""
