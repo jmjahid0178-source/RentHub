@@ -194,12 +194,15 @@ export const useAuthStore = create<AuthStore>()(
 
       refreshUser: async () => {
         try {
-          const user = await AuthService.getMe();
-          set({ user, isAuthenticated: true });
-        } catch {
-          // Token expired — clear state
-          localStorage.removeItem("access_token");
-          set({ user: null, accessToken: null, isAuthenticated: false });
+          const freshUser = await AuthService.getMe();
+          if (freshUser && freshUser.id) {
+            set({ user: freshUser, isAuthenticated: true });
+          }
+        } catch (err: any) {
+          if (err?.response?.status === 401) {
+            localStorage.removeItem("access_token");
+            set({ user: null, accessToken: null, isAuthenticated: false });
+          }
         }
       },
 

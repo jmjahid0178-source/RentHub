@@ -14,7 +14,7 @@ import apiClient from "@/lib/axios";
 
 export default function RentalCartPage() {
   const router = useRouter();
-  const { user, isAuthenticated } = useAuthStore();
+  const { user, isAuthenticated, refreshUser } = useAuthStore();
   const { items, removeItem, updateDates, clearCart } = useCartStore();
   
   const [submitting, setSubmitting] = useState(false);
@@ -23,8 +23,12 @@ export default function RentalCartPage() {
     const hasToken = typeof window !== "undefined" ? localStorage.getItem("access_token") : null;
     if (!isAuthenticated && !hasToken) {
       router.push(`/login?returnUrl=${encodeURIComponent("/cart")}`);
+      return;
     }
-  }, [isAuthenticated, router]);
+    if (hasToken) {
+      refreshUser().catch(() => {});
+    }
+  }, [isAuthenticated, router, refreshUser]);
 
   const [successResponse, setSuccessResponse] = useState<any>(null);
   const [chatWarningOwner, setChatWarningOwner] = useState<string | null>(null);
