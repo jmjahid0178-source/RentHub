@@ -55,12 +55,13 @@ function ResultContent() {
   const { user, setUser } = useAuthStore();
 
   useEffect(() => {
-    // Refresh auth store user data to ensure verified status is synced immediately
-    if (rawStatus === "verified" && user) {
-      setUser({ ...user, identity_verification_status: "VERIFIED", is_identity_verified: true });
+    // Refresh auth store user data once to ensure verified status is synced immediately
+    const store = useAuthStore.getState();
+    if (rawStatus === "verified" && store.user) {
+      store.setUser({ ...store.user, identity_verification_status: "VERIFIED", is_identity_verified: true });
     }
-    useAuthStore.getState().refreshUser().catch(() => {});
-  }, [rawStatus, user, setUser]);
+    store.refreshUser().catch(() => {});
+  }, [rawStatus]);
 
   const handleAction = () => {
     if (rawStatus === "verified") {

@@ -122,8 +122,11 @@ const AuthService = {
    * Get the currently authenticated user's full profile.
    */
   getMe: async (): Promise<User> => {
-    const response = await apiClient.get<ApiSuccessResponse<User>>("/users/me");
-    return response.data.data!;
+    const response = await apiClient.get<User | ApiSuccessResponse<User>>("/users/me");
+    const payload = response.data as any;
+    return (payload && typeof payload === "object" && "data" in payload && payload.data)
+      ? payload.data
+      : (payload as User);
   },
 };
 
