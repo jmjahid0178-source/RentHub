@@ -34,17 +34,17 @@ export default function VerifyIdentityLayout({
 
           <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
             <ShieldCheck className="w-5 h-5 text-indigo-600" />
-            <span>Self-Hosted Identity Verification</span>
+            <span>RentHub Identity Verification</span>
           </div>
 
-          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+          <span className="inline-flex items-center gap-1 text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-full">
             <Lock className="w-3 h-3" />
-            <span>RentHub Private</span>
+            <span>Secure Review</span>
           </span>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-2xl mx-auto px-4 py-8">
+      <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-8">
         {children}
       </main>
     </div>

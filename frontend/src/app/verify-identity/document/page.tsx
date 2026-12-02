@@ -9,122 +9,183 @@ import {
   AlertCircle,
   Loader2,
   CreditCard,
-  ShieldAlert,
 } from "lucide-react";
 import {
   identityVerificationApi,
   extractVerificationError,
-  DocumentUploadResult,
 } from "@/features/identity-verification/api/identityVerificationApi";
 
-const SUPPORTED_FORMATS_INFO = [
-  {
-    code: "BD_NID_SMART_CARD_FRONT",
-    title: "Bangladesh Smart NID Card (Front)",
-    hint: "Chip-style card showing People's Republic of Bangladesh / National ID Card header, English/Bangla fields, and left portrait.",
-  },
-  {
-    code: "BD_NID_CLASSIC_FRONT",
-    title: "Bangladesh Classic / Laminated NID (Front)",
-    hint: "Green/white laminated NID showing গণপ্রজাতন্ত্রী বাংলাদেশ সরকার / জাতীয় পরিচয় পত্র header, ID NO, and left portrait.",
-  },
-];
+function isAcceptedImageFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  const nameLower = (file.name || "").toLowerCase();
+  const allowedMimes = [
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "image/heic-sequence",
+    "image/heif-sequence",
+  ];
+  const isAllowedExt = /\.(jpg|jpeg|png|webp|heic|heif)$/i.test(nameLower);
+  return allowedMimes.includes(mime) || isAllowedExt;
+}
+
+interface SideSlotProps {
+  id: string;
+  label: string;
+  subtitle: string;
+  file: File | null;
+  previewUrl: string | null;
+  previewUnsupported: boolean;
+  onSelect: (file: File) => void;
+  onReset: () => void;
+  onPreviewError: () => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}
+
+function NIDSideCard({
+  id,
+  label,
+  subtitle,
+  file,
+  previewUrl,
+  previewUnsupported,
+  onSelect,
+  onReset,
+  onPreviewError,
+  inputRef,
+}: SideSlotProps) {
+  return (
+    <div className="flex flex-col gap-2">
+      <label className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+        {label} <span className="text-red-500">*</span>
+      </label>
+      <input
+        ref={inputRef}
+        id={id}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) onSelect(picked);
+        }}
+        className="hidden"
+      />
+
+      {!file || !previewUrl ? (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-2xl p-6 flex flex-col items-center justify-center gap-2.5 text-center transition-colors bg-slate-50/60 min-h-[190px]"
+        >
+          <div className="w-11 h-11 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <Upload className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-slate-800">{subtitle}</p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              JPEG, PNG, WebP, or iPhone HEIC (max 10MB)
+            </p>
+          </div>
+        </button>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-900/5">
+          {previewUnsupported ? (
+            <div className="py-10 px-4 flex flex-col items-center justify-center text-center gap-2 bg-slate-50 min-h-[150px]">
+              <FileText className="w-7 h-7 text-indigo-600" />
+              <p className="text-xs font-semibold text-slate-800">
+                HEIC Photo Ready for Upload
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Server will convert &amp; extract details on submission.
+              </p>
+            </div>
+          ) : (
+            <img
+              src={previewUrl}
+              alt={label}
+              onError={onPreviewError}
+              className="w-full h-44 object-contain bg-slate-100 mx-auto"
+            />
+          )}
+          <div className="px-3.5 py-2 bg-white border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 gap-2">
+            <span className="truncate">{file.name}</span>
+            <button
+              type="button"
+              onClick={onReset}
+              className="text-indigo-600 hover:text-indigo-700 font-semibold flex-shrink-0"
+            >
+              Change
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function VerifyIdentityDocumentPage() {
   const router = useRouter();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const frontInputRef = useRef<HTMLInputElement | null>(null);
+  const backInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewUnsupported, setPreviewUnsupported] = useState(false);
+  const [frontFile, setFrontFile] = useState<File | null>(null);
+  const [frontPreview, setFrontPreview] = useState<string | null>(null);
+  const [frontUnsupported, setFrontUnsupported] = useState(false);
+
+  const [backFile, setBackFile] = useState<File | null>(null);
+  const [backPreview, setBackPreview] = useState<string | null>(null);
+  const [backUnsupported, setBackUnsupported] = useState(false);
+
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [screenResult, setScreenResult] = useState<DocumentUploadResult | null>(null);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const mime = (file.type || "").toLowerCase();
-    const nameLower = (file.name || "").toLowerCase();
-    const isAllowedMime = [
-      "image/jpeg",
-      "image/jpg",
-      "image/png",
-      "image/webp",
-      "image/heic",
-      "image/heif",
-      "image/heic-sequence",
-      "image/heif-sequence",
-    ].includes(mime);
-    const isHeicExt = nameLower.endsWith(".heic") || nameLower.endsWith(".heif");
-    const isStandardExt =
-      nameLower.endsWith(".jpg") ||
-      nameLower.endsWith(".jpeg") ||
-      nameLower.endsWith(".png") ||
-      nameLower.endsWith(".webp");
-
-    if (!isAllowedMime && !(mime === "" && (isHeicExt || isStandardExt)) && !isHeicExt) {
-      setError("Please select a JPEG, PNG, WebP, or HEIC photo of your Bangladesh NID card.");
+  const handleSelectSide = (side: "front" | "back", file: File) => {
+    if (!isAcceptedImageFile(file)) {
+      setError("Please choose a JPEG, PNG, WebP, or HEIC photo of your Bangladesh NID.");
       return;
     }
-
     setError(null);
-    setScreenResult(null);
-    setPreviewUnsupported(false);
-    setSelectedFile(file);
     const reader = new FileReader();
-    reader.onload = () => setPreviewUrl(typeof reader.result === "string" ? reader.result : null);
+    reader.onload = () => {
+      const url = typeof reader.result === "string" ? reader.result : null;
+      if (side === "front") {
+        setFrontFile(file);
+        setFrontPreview(url);
+        setFrontUnsupported(false);
+      } else {
+        setBackFile(file);
+        setBackPreview(url);
+        setBackUnsupported(false);
+      }
+    };
     reader.readAsDataURL(file);
   };
 
-  const handleResetCapture = () => {
-    setSelectedFile(null);
-    setPreviewUrl(null);
-    setPreviewUnsupported(false);
-    setError(null);
-    setScreenResult(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
   const handleUpload = async () => {
-    if (!selectedFile) {
-      setError("Please capture or choose your Bangladesh NID front image first.");
+    if (!frontFile || !backFile) {
+      setError("Please upload both the Front and Back photos of your Bangladesh NID card.");
       return;
     }
 
     setUploading(true);
     setError(null);
-    setScreenResult(null);
-
     try {
-      const result = await identityVerificationApi.uploadDocument(selectedFile);
-      setScreenResult(result);
-
-      if (
-        result.passed &&
-        result.status === "DOCUMENT_ACCEPTED" &&
-        result.face_detected &&
-        result.session_id
-      ) {
-        router.push(
-          `/verify-identity/selfie?session_id=${encodeURIComponent(result.session_id)}`
+      const result = await identityVerificationApi.uploadDocuments(frontFile, backFile);
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem(
+          "renthub_nid_extracted_info",
+          JSON.stringify(result.extracted_info ?? {})
         );
-        return;
       }
-
-      // Stop before opening the camera on unrelated images or unreadable cards
-      setError(
-        result.message ||
-          "This image could not be verified as a readable Bangladesh NID front card. Please capture a clear photo of your card."
-      );
+      router.push("/verify-identity/review-info");
     } catch (err: unknown) {
       setError(
         extractVerificationError(
           err,
-          "Document screening failed. Please upload a clear photo of your Bangladesh NID front card."
+          "Could not process your NID images. Please upload clear front and back photos."
         )
       );
     } finally {
@@ -140,120 +201,56 @@ export default function VerifyIdentityDocumentPage() {
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 1 of 2 — Document Screening
+            Step 2 of 4 — NID Front &amp; Back Upload
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-            Capture Your Bangladesh NID Front Side
+            Upload Front &amp; Back of Your Bangladesh NID
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            We screen the card layout, Bangla/English NID fields, and designated left-side portrait locally before opening your camera.
+            Upload clear photos of both sides of your National ID Card. We will automatically extract your card details so you can recheck them in the next step.
           </p>
         </div>
       </div>
 
-      {/* Supported card formats disclosure */}
-      <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-col gap-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 uppercase tracking-wide">
-          <FileText className="w-3.5 h-3.5 text-indigo-600" />
-          <span>Supported Bangladesh NID Formats</span>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-2.5">
-          {SUPPORTED_FORMATS_INFO.map((fmt) => (
-            <div
-              key={fmt.code}
-              className="rounded-lg bg-white border border-slate-200 p-3 text-xs text-slate-600"
-            >
-              <strong className="text-slate-900 block mb-0.5">{fmt.title}</strong>
-              <span>{fmt.hint}</span>
-            </div>
-          ))}
-        </div>
-        <p className="text-[11px] text-slate-500">
-          App screenshots, back sides, cropped portraits, and blurry images are automatically rejected before camera capture.
-        </p>
-      </div>
-
-      {/* Upload / Preview Zone */}
-      <div className="flex flex-col gap-3">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
-          onChange={handleFileChange}
-          className="hidden"
-          id="nid-document-input"
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <NIDSideCard
+          id="nid-front-input"
+          label="NID Front Side"
+          subtitle="Upload Front of NID Card"
+          file={frontFile}
+          previewUrl={frontPreview}
+          previewUnsupported={frontUnsupported}
+          onSelect={(f) => handleSelectSide("front", f)}
+          onReset={() => {
+            setFrontFile(null);
+            setFrontPreview(null);
+            setFrontUnsupported(false);
+            if (frontInputRef.current) frontInputRef.current.value = "";
+          }}
+          onPreviewError={() => setFrontUnsupported(true)}
+          inputRef={frontInputRef}
         />
 
-        {!previewUrl ? (
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-2xl p-8 flex flex-col items-center justify-center gap-3 text-center transition-colors bg-slate-50/50"
-          >
-            <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Upload className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-slate-800">
-                Upload or capture front of Bangladesh NID
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                JPEG, PNG, WebP, or iPhone HEIC · Flat surface · Clear readable text &amp; face portrait
-              </p>
-            </div>
-          </button>
-        ) : (
-          <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-900/5">
-            {previewUnsupported ? (
-              <div className="py-12 px-6 flex flex-col items-center justify-center text-center gap-2 bg-slate-50">
-                <FileText className="w-8 h-8 text-indigo-600" />
-                <p className="text-sm font-semibold text-slate-800">
-                  HEIC Photo Ready for Server Screening
-                </p>
-                <p className="text-xs text-slate-500 max-w-sm">
-                  This browser cannot preview HEIC images locally, so RentHub will decode and screen your photo securely on submission.
-                </p>
-              </div>
-            ) : (
-              <img
-                src={previewUrl}
-                alt="Selected NID capture preview"
-                onError={() => setPreviewUnsupported(true)}
-                className="w-full max-h-72 object-contain mx-auto"
-              />
-            )}
-            <div className="px-4 py-2.5 bg-white border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-              <span className="truncate">{selectedFile?.name}</span>
-              <button
-                type="button"
-                onClick={handleResetCapture}
-                className="text-indigo-600 hover:text-indigo-700 font-semibold"
-              >
-                Choose another photo
-              </button>
-            </div>
-          </div>
-        )}
+        <NIDSideCard
+          id="nid-back-input"
+          label="NID Back Side"
+          subtitle="Upload Back of NID Card"
+          file={backFile}
+          previewUrl={backPreview}
+          previewUnsupported={backUnsupported}
+          onSelect={(f) => handleSelectSide("back", f)}
+          onReset={() => {
+            setBackFile(null);
+            setBackPreview(null);
+            setBackUnsupported(false);
+            if (backInputRef.current) backInputRef.current.value = "";
+          }}
+          onPreviewError={() => setBackUnsupported(true)}
+          inputRef={backInputRef}
+        />
       </div>
 
-      {screenResult && !screenResult.passed && (
-        <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-3">
-          <ShieldAlert className="w-5 h-5 text-amber-600 mt-0.5 flex-shrink-0" />
-          <div className="text-sm text-amber-900">
-            <p className="font-semibold">Document Not Accepted — Camera Locked</p>
-            <p className="text-xs text-amber-800 mt-1">{screenResult.message}</p>
-            <button
-              type="button"
-              onClick={handleResetCapture}
-              className="mt-2 text-xs font-semibold text-amber-900 underline"
-            >
-              Take or upload a new capture
-            </button>
-          </div>
-        </div>
-      )}
-
-      {error && !screenResult && (
+      {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
           <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
           <span>{error}</span>
@@ -263,18 +260,18 @@ export default function VerifyIdentityDocumentPage() {
       <button
         type="button"
         onClick={handleUpload}
-        disabled={uploading || !selectedFile}
+        disabled={uploading || !frontFile || !backFile}
         className="w-full py-3 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
       >
         {uploading ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Screening Bangladesh NID locally...</span>
+            <span>Extracting NID info &amp; saving photos...</span>
           </>
         ) : (
           <>
             <CheckCircle2 className="w-4 h-4" />
-            <span>Screen NID &amp; Continue to Live Check</span>
+            <span>Extract NID Details &amp; Recheck</span>
           </>
         )}
       </button>

@@ -1,13 +1,14 @@
 """
-RentHub — Self-Hosted Automated Identity Verification API Endpoints
+RentHub — Manual Identity Verification API Endpoints
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,62 +26,41 @@ class ConsentRequest(BaseModel):
     consent_given: bool
 
 
-class CompleteRequest(BaseModel):
-    session_id: str | None = None
+class ExtractedInfoConfirmRequest(BaseModel):
+    full_name: str
+    nid_number: str
+    date_of_birth: str
+    father_name: str = ""
+    mother_name: str = ""
+    address: str = ""
+    blood_group: str = ""
 
 
 class VerificationStartResponse(BaseModel):
     status: str
     already_verified: bool
-    session_id: str | None = None
-    expires_at: str | None = None
-    supported_formats: list[str]
-    auto_approval_enabled: bool
-    verification_version: str | None = None
     message: str
 
 
-class ChallengeResponse(BaseModel):
-    session_id: str
-    challenge_type: str
-    challenge_nonce: str
-    instruction: str
-    expires_at: str
-    min_frames: int
-    max_frames: int
-
-
-class DocumentUploadResponse(BaseModel):
+class DocumentsUploadResponse(BaseModel):
     status: str
-    passed: bool
+    extracted_info: dict[str, Any]
     card_format: str | None = None
-    face_detected: bool
     document_number_masked: str | None = None
-    session_id: str | None = None
-    expires_at: str | None = None
-    supported_formats: list[str]
     message: str
 
 
-class SelfieUploadResponse(BaseModel):
+class InfoConfirmResponse(BaseModel):
     status: str
-    passed: bool
-    liveness_score: float
-    can_retry: bool
-    id_photo_matched: bool = False
-    session_id: str | None = None
+    extracted_info: dict[str, Any]
     message: str
 
 
-class CompleteResponse(BaseModel):
+class SelfieFramesResponse(BaseModel):
     status: str
-    face_match_score: float | None = None
-    liveness_score: float | None = None
-    id_photo_matched: bool
+    frames_saved: int
     verification_outcome: str | None = None
     verification_version: str | None = None
-    auto_approval_enabled: bool
-    can_retry: bool
     message: str
 
 
@@ -90,18 +70,20 @@ class VerificationStatusResponse(BaseModel):
     card_format: str | None = None
     document_type: str | None = None
     document_number_masked: str | None = None
-    face_match_score: float | None = None
-    liveness_score: float | None = None
+    extracted_info: dict[str, Any] = {}
+    has_nid_front: bool = False
+    has_nid_back: bool = False
+    face_frames_count: int = 0
     id_photo_matched: bool = False
     verification_outcome: str | None = None
     decision_reason: str | None = None
+    review_notes: str | None = None
     verification_method: str | None = None
     verification_version: str | None = None
-    auto_approval_enabled: bool = False
     consent_given: bool
     consent_at: datetime | None = None
     verified_at: datetime | None = None
-    supported_formats: list[str] = []
+    reviewed_at: datetime | None = None
     can_retry: bool = True
 
 
@@ -110,7 +92,7 @@ async def start_verification(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Initialize a fresh expiring identity verification session."""
+    """Initialize manual identity verification workflow."""
     service = IdentityVerificationService(db)
     result = await service.start_verification(current_user)
     await db.commit()
@@ -123,87 +105,85 @@ async def submit_consent(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Record explicit biometric & NID processing consent."""
+    """Step 1: Record explicit user consent for manual NID & face review."""
     service = IdentityVerificationService(db)
     result = await service.record_consent(current_user, body.consent_given)
     await db.commit()
     return result
 
 
-@router.get("/challenge", response_model=ChallengeResponse)
-async def get_liveness_challenge(
-    session_id: str | None = Query(default=None),
+@router.post("/documents", response_model=DocumentsUploadResponse)
+async def upload_nid_documents(
+    front_file: UploadFile = File(...),
+    back_file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Issue a fresh single-use liveness challenge nonce after NID screening passes."""
+    """Step 2: Upload NID front and back photos, extract OCR fields, and store for admin review."""
     service = IdentityVerificationService(db)
-    result = await service.get_liveness_challenge(current_user, session_id=session_id)
-    await db.commit()
-    return result
-
-
-@router.post("/document", response_model=DocumentUploadResponse)
-async def upload_document(
-    file: UploadFile = File(...),
-    document_type: str = Form("NID"),
-    session_id: str | None = Form(None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    """Screen a Bangladesh NID image locally before opening the camera."""
-    service = IdentityVerificationService(db)
-    file_bytes = await file.read()
-    content_type = file.content_type or "image/jpeg"
-    result = await service.process_document(
+    front_bytes = await front_file.read()
+    back_bytes = await back_file.read()
+    result = await service.process_documents(
         current_user,
-        file_bytes=file_bytes,
-        content_type=content_type,
-        document_type=document_type,
-        session_id=session_id,
-        filename=file.filename,
+        front_bytes=front_bytes,
+        front_content_type=front_file.content_type or "",
+        front_filename=front_file.filename,
+        back_bytes=back_bytes,
+        back_content_type=back_file.content_type or "",
+        back_filename=back_file.filename,
     )
     await db.commit()
     return result
 
 
-@router.post("/selfie", response_model=SelfieUploadResponse)
-async def upload_selfie(
+@router.put("/review-info", response_model=InfoConfirmResponse)
+async def confirm_nid_info(
+    body: ExtractedInfoConfirmRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 3: Save user-rechecked and corrected NID details."""
+    service = IdentityVerificationService(db)
+    result = await service.confirm_extracted_info(current_user, body.model_dump())
+    await db.commit()
+    return result
+
+
+@router.post("/selfie", response_model=SelfieFramesResponse)
+async def upload_face_sequence(
     frames: list[UploadFile] = File(...),
-    session_id: str = Form(...),
-    challenge_type: str = Form(...),
-    challenge_nonce: str = Form(...),
+    labels: str = Form("[]"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Evaluate a multi-frame selfie sequence on the server against the issued challenge."""
+    """Step 4: Store guided multi-expression camera captures and submit for admin approval."""
+    try:
+        parsed_labels = json.loads(labels)
+        if not isinstance(parsed_labels, list):
+            parsed_labels = []
+    except Exception:
+        parsed_labels = []
+
+    frame_pairs: list[tuple[str, bytes]] = []
+    for idx, upload in enumerate(frames):
+        raw = await upload.read()
+        lbl = str(parsed_labels[idx]) if idx < len(parsed_labels) else f"Frame {idx + 1}"
+        frame_pairs.append((lbl, raw))
+
     service = IdentityVerificationService(db)
-    frames_bytes = [await frame.read() for frame in frames]
-    result = await service.process_selfie(
-        current_user,
-        frames_bytes=frames_bytes,
-        challenge_type=challenge_type,
-        challenge_nonce=challenge_nonce,
-        session_id=session_id,
-    )
+    result = await service.process_face_video_frames(current_user, frame_pairs)
     await db.commit()
     return result
 
 
-@router.post("/complete", response_model=CompleteResponse)
+@router.post("/complete")
 async def complete_verification(
-    body: CompleteRequest | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Run local SFace matching and finalize decision on FastAPI only."""
+    """Return current verification completion state."""
     service = IdentityVerificationService(db)
-    result = await service.complete_verification(
-        current_user,
-        session_id=body.session_id if body else None,
-    )
-    await db.commit()
-    return result
+    return await service.complete_verification(current_user)
 
 
 @router.get("/status", response_model=VerificationStatusResponse)
@@ -211,6 +191,6 @@ async def get_verification_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Return authoritative verification status and method metadata."""
+    """Return user's current verification status and confirmed NID metadata."""
     service = IdentityVerificationService(db)
     return await service.get_status(current_user)

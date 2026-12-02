@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Shield, Lock, Trash2, CheckCircle2, Loader2, Server } from "lucide-react";
+import { Shield, Lock, CheckCircle2, Loader2, FileCheck2, Camera } from "lucide-react";
 import {
   identityVerificationApi,
   extractVerificationError,
@@ -25,7 +25,7 @@ function ConsentContent() {
 
   const handleContinue = async () => {
     if (!agreed) {
-      setError("Please review and accept the biometric verification consent first.");
+      setError("Please review and accept the identity verification consent first.");
       return;
     }
 
@@ -54,37 +54,40 @@ function ConsentContent() {
           <Shield className="w-6 h-6" />
         </div>
         <div>
-          <h1 className="text-xl font-bold text-slate-900">
-            Automated Self-Hosted Bangladesh NID Check
+          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+            Step 1 of 4 — Verification Consent
+          </span>
+          <h1 className="text-xl font-bold text-slate-900 mt-0.5">
+            Verify Your Bangladesh National ID
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Verify your identity before making bookings. All document screening, liveness checks, and facial comparisons run inside RentHub servers.
+            To keep our rental marketplace safe for owners and renters, RentHub team manually reviews your NID submission before enabling bookings.
           </p>
         </div>
       </div>
 
       <div className="grid gap-3">
         <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
-          <Server className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
+          <FileCheck2 className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
           <div className="text-xs text-slate-600 leading-relaxed">
-            <strong className="text-slate-800 block">100% Self-Hosted Processing</strong>
-            No third-party KYC vendor, external OCR service, cloud face API, or analytics replay ever receives your NID photo or selfie frames.
+            <strong className="text-slate-800 block">NID Front &amp; Back + Detail Recheck</strong>
+            You will upload both sides of your Bangladesh NID, review the extracted name, NID number, date of birth, and address, and correct any typos.
           </div>
         </div>
 
         <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
-          <Trash2 className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
+          <Camera className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
           <div className="text-xs text-slate-600 leading-relaxed">
-            <strong className="text-slate-800 block">Transient Private Evidence Only</strong>
-            Only the cropped ID portrait and live check frames are held briefly in private non-public storage and deleted automatically upon completion, failure, or session expiry.
+            <strong className="text-slate-800 block">Guided Short Camera Check</strong>
+            You will record a quick 3-second guided face check (right turn, left turn, blink, and smile) so an admin can confirm it matches your ID photo.
           </div>
         </div>
 
         <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
           <Lock className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
           <div className="text-xs text-slate-600 leading-relaxed">
-            <strong className="text-slate-800 block">Supported Bangladesh NID Formats</strong>
-            Supports clear front captures of Bangladesh Smart National ID Cards and Classic Laminated National ID Cards.
+            <strong className="text-slate-800 block">Private Admin-Only Review</strong>
+            Your NID photos and camera captures are stored privately inside RentHub and are only visible to authorized verification admins.
           </div>
         </div>
       </div>
@@ -97,7 +100,7 @@ function ConsentContent() {
           className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
         />
         <span className="text-sm text-slate-700 leading-relaxed">
-          I consent to RentHub extracting text signals locally from my Bangladesh NID front image and comparing a live camera frame against the card&apos;s portrait inside RentHub infrastructure.
+          I consent to RentHub collecting my Bangladesh NID front and back images, personal ID details, and live camera captures strictly for manual identity verification review.
         </span>
       </label>
 
@@ -116,12 +119,12 @@ function ConsentContent() {
         {submitting ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Starting verification session...</span>
+            <span>Starting verification...</span>
           </>
         ) : (
           <>
             <CheckCircle2 className="w-4 h-4" />
-            <span>I Consent &amp; Continue to NID Upload</span>
+            <span>I Consent &amp; Continue</span>
           </>
         )}
       </button>

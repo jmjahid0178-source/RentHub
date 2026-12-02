@@ -1,8 +1,9 @@
 /**
- * RentHub — Self-Hosted Identity Verification API Client
+ * RentHub — Manual Identity Verification API Client
  */
 
 import apiClient from "@/lib/axios";
+import type { ExtractedNIDInfo } from "../types";
 
 export interface VerificationStatus {
   status: string;
@@ -10,152 +11,131 @@ export interface VerificationStatus {
   card_format: string | null;
   document_type: string | null;
   document_number_masked: string | null;
-  face_match_score: number | null;
-  liveness_score: number | null;
+  extracted_info: Partial<ExtractedNIDInfo>;
+  has_nid_front: boolean;
+  has_nid_back: boolean;
+  face_frames_count: number;
   id_photo_matched: boolean;
   verification_outcome: string | null;
   decision_reason: string | null;
+  review_notes: string | null;
   verification_method: string | null;
   verification_version: string | null;
-  auto_approval_enabled: boolean;
   consent_given: boolean;
   consent_at: string | null;
   verified_at: string | null;
-  supported_formats: string[];
+  reviewed_at: string | null;
   can_retry: boolean;
 }
 
 export interface VerificationStartResult {
   status: string;
   already_verified: boolean;
-  session_id: string | null;
-  expires_at: string | null;
-  supported_formats: string[];
-  auto_approval_enabled: boolean;
-  verification_version: string | null;
   message: string;
 }
 
-export interface ChallengeInfo {
-  session_id: string;
-  challenge_type: string;
-  challenge_nonce: string;
-  instruction: string;
-  expires_at: string;
-  min_frames: number;
-  max_frames: number;
-}
-
-export interface DocumentUploadResult {
+export interface DocumentsUploadResult {
   status: string;
-  passed: boolean;
+  extracted_info: ExtractedNIDInfo;
   card_format: string | null;
-  face_detected: boolean;
   document_number_masked: string | null;
-  session_id: string | null;
-  expires_at: string | null;
-  supported_formats: string[];
   message: string;
 }
 
-export interface SelfieUploadResult {
+export interface InfoConfirmResult {
   status: string;
-  passed: boolean;
-  liveness_score: number;
-  can_retry: boolean;
-  id_photo_matched: boolean;
-  session_id: string | null;
+  extracted_info: ExtractedNIDInfo;
   message: string;
 }
 
-export interface CompleteResult {
+export interface SelfieFramesResult {
   status: string;
-  face_match_score: number | null;
-  liveness_score: number | null;
-  id_photo_matched: boolean;
+  frames_saved: number;
   verification_outcome: string | null;
   verification_version: string | null;
-  auto_approval_enabled: boolean;
-  can_retry: boolean;
   message: string;
 }
 
 const BASE = "/identity-verification";
 
 export const identityVerificationApi = {
-  /** Initialize a fresh expiring verification session */
+  /** Initialize manual verification workflow */
   start: async (): Promise<VerificationStartResult> => {
     const res = await apiClient.post(`${BASE}/start`);
     return res.data;
   },
 
-  /** Get authoritative status directly from FastAPI */
+  /** Get current status & confirmed NID fields */
   getStatus: async (): Promise<VerificationStatus> => {
     const res = await apiClient.get(`${BASE}/status`);
     return res.data;
   },
 
-  /** Issue a fresh server-bound liveness challenge nonce after NID screening passes */
-  getChallenge: async (sessionId?: string | null): Promise<ChallengeInfo> => {
-    const params = sessionId ? { session_id: sessionId } : undefined;
-    const res = await apiClient.get(`${BASE}/challenge`, { params });
-    return res.data;
-  },
-
-  /** Record explicit biometric consent */
+  /** Step 1: Record explicit consent */
   recordConsent: async () => {
     const res = await apiClient.post(`${BASE}/consent`, { consent_given: true });
     return res.data;
   },
 
-  /** Screen Bangladesh NID document locally before opening camera */
-  uploadDocument: async (
-    file: File,
-    sessionId?: string | null
-  ): Promise<DocumentUploadResult> => {
+  /** Step 2: Upload NID Front + Back images & retrieve OCR-extracted fields */
+  uploadDocuments: async (
+    frontFile: File,
+    backFile: File
+  ): Promise<DocumentsUploadResult> => {
     const formData = new FormData();
-    formData.append("file", file);
-    formData.append("document_type", "NID");
-    if (sessionId) {
-      formData.append("session_id", sessionId);
-    }
-    const res = await apiClient.post(`${BASE}/document`, formData, {
+    formData.append("front_file", frontFile);
+    formData.append("back_file", backFile);
+    const res = await apiClient.post(`${BASE}/documents`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 90_000,
     });
     return res.data;
   },
 
-  /** Submit multi-frame camera sequence for server-evaluated liveness */
-  uploadSelfieFrames: async (
+  /** Step 3: Save user-rechecked & edited NID details */
+  confirmInfo: async (info: ExtractedNIDInfo): Promise<InfoConfirmResult> => {
+    const res = await apiClient.put(`${BASE}/review-info`, info);
+    return res.data;
+  },
+
+  /** Step 4: Submit guided multi-prompt face capture frames for manual admin review */
+  uploadFaceSequence: async (
     frames: Blob[],
-    sessionId: string,
-    challengeType: string,
-    challengeNonce: string
-  ): Promise<SelfieUploadResult> => {
+    labels: string[]
+  ): Promise<SelfieFramesResult> => {
     const formData = new FormData();
     frames.forEach((blob, idx) => {
-      formData.append("frames", blob, `frame_${idx}.jpg`);
+      formData.append("frames", blob, `face_${idx}.jpg`);
     });
-    formData.append("session_id", sessionId);
-    formData.append("challenge_type", challengeType);
-    formData.append("challenge_nonce", challengeNonce);
+    formData.append("labels", JSON.stringify(labels));
     const res = await apiClient.post(`${BASE}/selfie`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 90_000,
     });
     return res.data;
   },
+};
 
-  /** Finalize server-side SFace comparison & decision */
-  complete: async (sessionId?: string | null): Promise<CompleteResult> => {
-    const res = await apiClient.post(
-      `${BASE}/complete`,
-      {
-        session_id: sessionId ?? null,
-      },
-      { timeout: 90_000 }
-    );
+// ── Admin Manual Review API ─────────────────────────────────────────────────
+
+export const adminIdentityApi = {
+  list: async (statusFilter?: string, skip = 0, limit = 50) => {
+    const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
+    if (statusFilter) params.append("status", statusFilter);
+    const res = await apiClient.get(`/admin/identity-verifications?${params}`);
+    return res.data;
+  },
+
+  getById: async (id: string) => {
+    const res = await apiClient.get(`/admin/identity-verifications/${id}`);
+    return res.data;
+  },
+
+  review: async (id: string, action: string, notes?: string) => {
+    const res = await apiClient.patch(`/admin/identity-verifications/${id}/review`, {
+      action,
+      notes,
+    });
     return res.data;
   },
 };
@@ -175,13 +155,13 @@ export function extractVerificationError(err: unknown, fallback: string): string
   };
   const resp = axiosErr?.response;
   if (resp?.status === 503) {
-    return "Verification temporarily unavailable.";
+    return "Verification service temporarily unavailable.";
   }
   if (axiosErr?.code === "ECONNABORTED") {
-    return "Verification request timed out while processing on server. Please try again in a moment.";
+    return "Request timed out while uploading. Please check your connection and try again.";
   }
   if (!resp) {
-    return `Unable to reach verification server (${axiosErr?.message || "network or CORS interruption — backend may be waking up or out of memory"}). Please try again in 30 seconds.`;
+    return `Unable to reach verification server (${axiosErr?.message || "network error"}). Please try again.`;
   }
   const serverMessage =
     resp?.data?.error?.message ||
@@ -190,21 +170,5 @@ export function extractVerificationError(err: unknown, fallback: string): string
   if (serverMessage) {
     return serverMessage;
   }
-  return `Server returned HTTP ${resp.status} while processing verification. ${fallback}`;
+  return `Server returned HTTP ${resp.status}. ${fallback}`;
 }
-
-// ── Admin Read-Only Audit API ──────────────────────────────────────────────
-
-export const adminIdentityApi = {
-  list: async (statusFilter?: string, skip = 0, limit = 20) => {
-    const params = new URLSearchParams({ skip: String(skip), limit: String(limit) });
-    if (statusFilter) params.append("status", statusFilter);
-    const res = await apiClient.get(`/admin/identity-verifications?${params}`);
-    return res.data;
-  },
-
-  getById: async (id: string) => {
-    const res = await apiClient.get(`/admin/identity-verifications/${id}`);
-    return res.data;
-  },
-};

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
   XCircle,
+  Clock,
   AlertTriangle,
   Loader2,
   RefreshCw,
@@ -36,11 +37,10 @@ function ResultContent() {
         const res = await identityVerificationApi.getStatus();
         if (!active) return;
         setStatusData(res);
-        // Sync Zustand auth user strictly from FastAPI's authoritative /auth/me response
         await useAuthStore.getState().refreshUser().catch(() => {});
       } catch {
         if (!active) return;
-        setError("Could not load verification decision from server.");
+        setError("Could not load verification status from server.");
       } finally {
         if (active) setLoading(false);
       }
@@ -56,7 +56,7 @@ function ResultContent() {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3">
         <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-        <p className="text-sm text-slate-600">Checking verification decision from server...</p>
+        <p className="text-sm text-slate-600">Loading your verification status...</p>
       </div>
     );
   }
@@ -74,36 +74,42 @@ function ResultContent() {
           onClick={() => router.push("/verify-identity/document")}
           className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
         >
-          Retry Verification
+          Back to Document Upload
         </button>
       </div>
     );
   }
 
   const isVerified = statusData.status === "VERIFIED";
-  const isMatched = Boolean(statusData.id_photo_matched);
-  const isInconclusive = statusData.status === "INCONCLUSIVE" || statusData.status === "PENDING" || statusData.status === "PROCESSING";
-  const isLegacyApproval =
-    isVerified && statusData.verification_version !== "v2_self_hosted";
+  const isManualReview = statusData.status === "MANUAL_REVIEW";
 
-  let heading = "Verification Failed";
+  let heading = "Verification Needs Attention";
   let badgeLabel = statusData.status;
   let badgeClass = "bg-red-50 text-red-700 border-red-200";
   let Icon = XCircle;
   let iconClass = "text-red-600 bg-red-50";
+  let description =
+    statusData.review_notes ||
+    statusData.decision_reason ||
+    "Your verification could not be approved. Please re-upload clear NID front/back photos and complete face capture.";
 
   if (isVerified) {
-    heading = isMatched ? "ID photo matched" : "Identity Verified";
-    badgeLabel = isLegacyApproval ? "Verified (Prior Flow)" : "Verified";
+    heading = "Identity Verified & Approved";
+    badgeLabel = "VERIFIED";
     badgeClass = "bg-emerald-50 text-emerald-700 border-emerald-200";
     Icon = CheckCircle2;
     iconClass = "text-emerald-600 bg-emerald-50";
-  } else if (isInconclusive) {
-    heading = isMatched ? "ID photo matched" : "Verification Inconclusive";
-    badgeLabel = isMatched ? "Auto-Approval Paused" : "Inconclusive — Retry Needed";
-    badgeClass = "bg-amber-50 text-amber-800 border-amber-200";
-    Icon = AlertTriangle;
-    iconClass = "text-amber-600 bg-amber-50";
+    description =
+      statusData.decision_reason ||
+      "Your Bangladesh National ID and live capture have been reviewed and approved. You now have full access to submit rental bookings.";
+  } else if (isManualReview) {
+    heading = "Submission Under Admin Review";
+    badgeLabel = "PENDING ADMIN APPROVAL";
+    badgeClass = "bg-indigo-50 text-indigo-700 border-indigo-200";
+    Icon = Clock;
+    iconClass = "text-indigo-600 bg-indigo-50";
+    description =
+      "Thank you for submitting your identity verification. Our RentHub verification team is carefully reviewing your NID front & back photos, confirmed details, and guided face captures. You will be approved shortly and notified once bookings are unlocked.";
   }
 
   return (
@@ -112,60 +118,51 @@ function ResultContent() {
         <Icon className="w-9 h-9" />
       </div>
 
-      <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${badgeClass}`}>
+      <span className={`px-3.5 py-1 rounded-full text-xs font-semibold border ${badgeClass}`}>
         {badgeLabel}
       </span>
 
-      <div className="max-w-md">
+      <div className="max-w-lg">
         <h1 className="text-2xl font-bold text-slate-900">{heading}</h1>
-        <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-          {statusData.decision_reason ||
-            (isVerified
-              ? "Your identity verification is complete."
-              : "Verification could not be completed. Please retry with a clear Bangladesh NID photo and well-lit selfie.")}
-        </p>
+        <p className="text-sm text-slate-600 mt-2.5 leading-relaxed">{description}</p>
       </div>
 
-      {isMatched && (
-        <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
-          <ShieldCheck className="w-4 h-4" />
-          <span>ID photo matched across document screening, liveness, and SFace</span>
-        </div>
-      )}
-
-      {!isVerified && isMatched && !statusData.auto_approval_enabled && (
-        <div className="w-full rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 text-left">
-          <strong>Booking Access Not Yet Unlocked:</strong> Automated approval is currently disabled until self-hosted liveness and face-match thresholds are evaluated on representative captures.
+      {isManualReview && (
+        <div className="w-full rounded-xl bg-indigo-50/70 border border-indigo-100 px-4 py-3 text-xs text-indigo-900 flex items-center justify-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-indigo-600 flex-shrink-0" />
+          <span>
+            No further action is required right now. An administrator will verify your documents shortly.
+          </span>
         </div>
       )}
 
       <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4 text-left bg-slate-50 border border-slate-100 rounded-xl p-4 text-xs">
         <div className="min-w-0">
-          <span className="text-slate-400 block">Status</span>
-          <strong className="text-slate-800 break-words">{statusData.status}</strong>
-        </div>
-        <div className="min-w-0">
-          <span className="text-slate-400 block">Card Format</span>
-          <strong className="text-slate-800 break-all">
-            {statusData.card_format === "BD_NID_SMART_CARD_FRONT"
-              ? "Smart NID Front (BD_NID_SMART_CARD_FRONT)"
-              : statusData.card_format === "BD_NID_CLASSIC_FRONT"
-              ? "Classic NID Front (BD_NID_CLASSIC_FRONT)"
-              : statusData.card_format ?? "—"}
-          </strong>
-        </div>
-        <div className="min-w-0">
-          <span className="text-slate-400 block">Liveness</span>
-          <strong className="text-slate-800">
-            {statusData.liveness_score != null
-              ? `${(statusData.liveness_score * 100).toFixed(0)}%`
-              : "—"}
-          </strong>
-        </div>
-        <div className="min-w-0">
-          <span className="text-slate-400 block">Flow Version</span>
+          <span className="text-slate-400 block">Confirmed Name</span>
           <strong className="text-slate-800 break-words">
-            {statusData.verification_version ?? "v1"}
+            {statusData.extracted_info?.full_name || "—"}
+          </strong>
+        </div>
+        <div className="min-w-0">
+          <span className="text-slate-400 block">NID Number</span>
+          <strong className="text-slate-800 font-mono">
+            {statusData.document_number_masked || "—"}
+          </strong>
+        </div>
+        <div className="min-w-0">
+          <span className="text-slate-400 block">Submitted Documents</span>
+          <strong className="text-slate-800">
+            {statusData.has_nid_front && statusData.has_nid_back
+              ? "NID Front & Back"
+              : "Incomplete"}
+          </strong>
+        </div>
+        <div className="min-w-0">
+          <span className="text-slate-400 block">Face Capture Sequence</span>
+          <strong className="text-slate-800">
+            {statusData.face_frames_count > 0
+              ? `${statusData.face_frames_count} pose captures`
+              : "—"}
           </strong>
         </div>
       </div>
@@ -185,6 +182,15 @@ function ResultContent() {
             <span>{returnUrl ? "Return to Booking" : "Go to Dashboard"}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
+        ) : isManualReview ? (
+          <button
+            type="button"
+            onClick={() => router.push("/dashboard")}
+            className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2"
+          >
+            <span>Return to Dashboard</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
         ) : (
           <>
             <button
@@ -193,7 +199,7 @@ function ResultContent() {
               className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>Try Again</span>
+              <span>Start Fresh Submission</span>
             </button>
             <button
               type="button"
