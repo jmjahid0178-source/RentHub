@@ -1,5 +1,5 @@
 /**
- * RentHub — Identity Verification API Client
+ * RentHub — Self-Hosted Identity Verification API Client
  */
 
 import apiClient from "@/lib/axios";
@@ -7,105 +7,154 @@ import apiClient from "@/lib/axios";
 export interface VerificationStatus {
   status: string;
   attempt_count: number;
+  card_format: string | null;
   document_type: string | null;
   document_number_masked: string | null;
   face_match_score: number | null;
   liveness_score: number | null;
+  id_photo_matched: boolean;
+  verification_outcome: string | null;
+  decision_reason: string | null;
+  verification_method: string | null;
+  verification_version: string | null;
+  auto_approval_enabled: boolean;
   consent_given: boolean;
+  consent_at: string | null;
   verified_at: string | null;
+  supported_formats: string[];
+  can_retry: boolean;
+}
+
+export interface VerificationStartResult {
+  status: string;
+  already_verified: boolean;
+  session_id: string | null;
+  expires_at: string | null;
+  supported_formats: string[];
+  auto_approval_enabled: boolean;
+  verification_version: string | null;
   message: string;
 }
 
 export interface ChallengeInfo {
+  session_id: string;
   challenge_type: string;
+  challenge_nonce: string;
   instruction: string;
+  expires_at: string;
+  min_frames: number;
+  max_frames: number;
 }
 
 export interface DocumentUploadResult {
   status: string;
+  passed: boolean;
+  card_format: string | null;
   face_detected: boolean;
-  quality: string | null;
-  error: string | null;
-  next_step: string | null;
+  document_number_masked: string | null;
+  session_id: string | null;
+  expires_at: string | null;
+  supported_formats: string[];
+  message: string;
 }
 
 export interface SelfieUploadResult {
   status: string;
-  liveness_passed: boolean;
-  error: string | null;
-  next_step: string | null;
+  passed: boolean;
+  liveness_score: number;
+  can_retry: boolean;
+  id_photo_matched: boolean;
+  session_id: string | null;
+  message: string;
 }
 
 export interface CompleteResult {
   status: string;
   face_match_score: number | null;
   liveness_score: number | null;
-  verified_at: string | null;
-  attempt_count: number;
+  id_photo_matched: boolean;
+  verification_outcome: string | null;
+  verification_version: string | null;
+  auto_approval_enabled: boolean;
+  can_retry: boolean;
   message: string;
 }
 
 const BASE = "/identity-verification";
 
 export const identityVerificationApi = {
-  /** Start or resume a verification session */
-  start: async () => {
+  /** Initialize a fresh expiring verification session */
+  start: async (): Promise<VerificationStartResult> => {
     const res = await apiClient.post(`${BASE}/start`);
     return res.data;
   },
 
-  /** Get current status */
+  /** Get authoritative status directly from FastAPI */
   getStatus: async (): Promise<VerificationStatus> => {
     const res = await apiClient.get(`${BASE}/status`);
     return res.data;
   },
 
-  /** Get a liveness challenge */
-  getChallenge: async (): Promise<ChallengeInfo> => {
-    const res = await apiClient.get(`${BASE}/challenge`);
+  /** Issue a fresh server-bound liveness challenge nonce after NID screening passes */
+  getChallenge: async (sessionId?: string | null): Promise<ChallengeInfo> => {
+    const params = sessionId ? { session_id: sessionId } : undefined;
+    const res = await apiClient.get(`${BASE}/challenge`, { params });
     return res.data;
   },
 
-  /** Record consent */
+  /** Record explicit biometric consent */
   recordConsent: async () => {
-    const res = await apiClient.post(`${BASE}/consent`);
+    const res = await apiClient.post(`${BASE}/consent`, { consent_given: true });
     return res.data;
   },
 
-  /** Upload NID document image */
-  uploadDocument: async (file: File): Promise<DocumentUploadResult> => {
+  /** Screen Bangladesh NID document locally before opening camera */
+  uploadDocument: async (
+    file: File,
+    sessionId?: string | null
+  ): Promise<DocumentUploadResult> => {
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("document_type", "NID");
+    if (sessionId) {
+      formData.append("session_id", sessionId);
+    }
     const res = await apiClient.post(`${BASE}/document`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
     return res.data;
   },
 
-  /** Submit selfie + liveness result */
-  uploadSelfie: async (
-    blob: Blob,
+  /** Submit multi-frame camera sequence for server-evaluated liveness */
+  uploadSelfieFrames: async (
+    frames: Blob[],
+    sessionId: string,
     challengeType: string,
-    challengeCompleted: boolean
+    challengeNonce: string
   ): Promise<SelfieUploadResult> => {
     const formData = new FormData();
-    formData.append("file", blob, "selfie.jpg");
+    frames.forEach((blob, idx) => {
+      formData.append("frames", blob, `frame_${idx}.jpg`);
+    });
+    formData.append("session_id", sessionId);
     formData.append("challenge_type", challengeType);
-    formData.append("challenge_completed", String(challengeCompleted));
+    formData.append("challenge_nonce", challengeNonce);
     const res = await apiClient.post(`${BASE}/selfie`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
     return res.data;
   },
 
-  /** Complete verification (face matching) */
-  complete: async (): Promise<CompleteResult> => {
-    const res = await apiClient.post(`${BASE}/complete`);
+  /** Finalize server-side SFace comparison & decision */
+  complete: async (sessionId?: string | null): Promise<CompleteResult> => {
+    const res = await apiClient.post(`${BASE}/complete`, {
+      session_id: sessionId ?? null,
+    });
     return res.data;
   },
 };
 
-// ── Admin API ──────────────────────────────────────────────────────────────
+// ── Admin Read-Only Audit API ──────────────────────────────────────────────
 
 export const adminIdentityApi = {
   list: async (statusFilter?: string, skip = 0, limit = 20) => {
@@ -117,14 +166,6 @@ export const adminIdentityApi = {
 
   getById: async (id: string) => {
     const res = await apiClient.get(`/admin/identity-verifications/${id}`);
-    return res.data;
-  },
-
-  review: async (id: string, action: string, notes?: string) => {
-    const res = await apiClient.patch(`/admin/identity-verifications/${id}/review`, {
-      action,
-      notes,
-    });
     return res.data;
   },
 };

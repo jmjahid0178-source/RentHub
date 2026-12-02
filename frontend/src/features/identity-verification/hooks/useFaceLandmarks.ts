@@ -70,8 +70,7 @@ export function useFaceLandmarks(
         if (cancelled) return;
 
         const faceMesh = new FaceMesh({
-          locateFile: (file: string) =>
-            `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/${file}`,
+          locateFile: (file: string) => `/mediapipe/face_mesh/${file}`,
         });
 
         faceMesh.setOptions({

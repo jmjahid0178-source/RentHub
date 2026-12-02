@@ -28,8 +28,9 @@ Pillow==11.1.0              # Image processing / validation
 aiofiles==24.1.0            # Async file I/O
 numpy>=2.0.0                # Face embedding vector math
 
-# ─── Identity Verification (optional AI — uses lightweight fallback if dlib is not installed)
-# face-recognition==1.3.0
+# ─── Identity Verification (Self-Hosted OpenCV YuNet/SFace + Local Tesseract OCR) ──
+opencv-python-headless>=4.10.0,<6.0.0
+pytesseract>=0.3.13
 
 # ─── Email ─────────────────────────────────────────────────────────────────
 emails==0.6                 # SMTP email sending

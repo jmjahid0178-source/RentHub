@@ -1,234 +1,215 @@
 """
-RentHub — Identity Verification API Endpoints (Customer)
-
-Routes:
-  POST /api/v1/identity-verification/start      → start/resume session
-  POST /api/v1/identity-verification/consent    → record consent
-  POST /api/v1/identity-verification/document   → upload NID image
-  POST /api/v1/identity-verification/selfie     → submit selfie + liveness
-  POST /api/v1/identity-verification/complete   → face match + finalize
-  GET  /api/v1/identity-verification/status     → get safe status response
-  GET  /api/v1/identity-verification/challenge  → get a liveness challenge
-
-All routes require authentication.
-No AI code lives here — all business logic is in VerificationOrchestrationService.
+RentHub — Self-Hosted Automated Identity Verification API Endpoints
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
-from fastapi.responses import Response
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
 from app.database.session import get_db
-from app.models.identity_verification import VerificationStatus
 from app.models.user import User
-from app.services.identity_verification.liveness import get_liveness_service
-from app.services.identity_verification.verification_service import VerificationOrchestrationService
+from app.services.identity_verification.verification_service import (
+    IdentityVerificationService,
+)
 
-router = APIRouter(tags=["Identity Verification"])
+router = APIRouter()
 
 
-# ── Response schemas ───────────────────────────────────────────────────────────
-
-class VerificationStatusResponse(BaseModel):
-    status: str
-    attempt_count: int
-    document_type: str | None
-    document_number_masked: str | None
-    face_match_score: float | None
-    liveness_score: float | None
+class ConsentRequest(BaseModel):
     consent_given: bool
-    verified_at: str | None
+
+
+class CompleteRequest(BaseModel):
+    session_id: str | None = None
+
+
+class VerificationStartResponse(BaseModel):
+    status: str
+    already_verified: bool
+    session_id: str | None = None
+    expires_at: str | None = None
+    supported_formats: list[str]
+    auto_approval_enabled: bool
+    verification_version: str | None = None
     message: str
 
 
 class ChallengeResponse(BaseModel):
+    session_id: str
     challenge_type: str
+    challenge_nonce: str
     instruction: str
+    expires_at: str
+    min_frames: int
+    max_frames: int
 
 
 class DocumentUploadResponse(BaseModel):
     status: str
+    passed: bool
+    card_format: str | None = None
     face_detected: bool
-    quality: str | None = None
-    error: str | None = None
-    next_step: str | None = None
+    document_number_masked: str | None = None
+    session_id: str | None = None
+    expires_at: str | None = None
+    supported_formats: list[str]
+    message: str
 
 
 class SelfieUploadResponse(BaseModel):
     status: str
-    liveness_passed: bool
-    error: str | None = None
-    next_step: str | None = None
+    passed: bool
+    liveness_score: float
+    can_retry: bool
+    id_photo_matched: bool = False
+    session_id: str | None = None
+    message: str
 
 
-# ── Helper ─────────────────────────────────────────────────────────────────────
-
-def _get_service(db: AsyncSession = Depends(get_db)) -> VerificationOrchestrationService:
-    return VerificationOrchestrationService(db)
-
-
-def _status_message(status_val: str) -> str:
-    messages = {
-        VerificationStatus.NOT_STARTED: "You have not started identity verification yet.",
-        VerificationStatus.PENDING: "Your verification is in progress.",
-        VerificationStatus.PROCESSING: "Your verification is being processed.",
-        VerificationStatus.VERIFIED: "Your identity has been verified. You can book items on RentHub.",
-        VerificationStatus.FAILED: "Verification failed. You may retry.",
-        VerificationStatus.MANUAL_REVIEW: "Your verification requires additional review by our team.",
-        VerificationStatus.REVOKED: "Your verification has been revoked. Please re-verify your identity.",
-    }
-    return messages.get(status_val, "Unknown verification status.")
+class CompleteResponse(BaseModel):
+    status: str
+    face_match_score: float | None = None
+    liveness_score: float | None = None
+    id_photo_matched: bool
+    verification_outcome: str | None = None
+    verification_version: str | None = None
+    auto_approval_enabled: bool
+    can_retry: bool
+    message: str
 
 
-# ── Routes ─────────────────────────────────────────────────────────────────────
+class VerificationStatusResponse(BaseModel):
+    status: str
+    attempt_count: int
+    card_format: str | None = None
+    document_type: str | None = None
+    document_number_masked: str | None = None
+    face_match_score: float | None = None
+    liveness_score: float | None = None
+    id_photo_matched: bool = False
+    verification_outcome: str | None = None
+    decision_reason: str | None = None
+    verification_method: str | None = None
+    verification_version: str | None = None
+    auto_approval_enabled: bool = False
+    consent_given: bool
+    consent_at: datetime | None = None
+    verified_at: datetime | None = None
+    supported_formats: list[str] = []
+    can_retry: bool = True
 
-@router.post("/start", status_code=status.HTTP_200_OK)
+
+@router.post("/start", response_model=VerificationStartResponse)
 async def start_verification(
     current_user: User = Depends(get_current_user),
-    service: VerificationOrchestrationService = Depends(_get_service),
-):
-    """Start or resume an identity verification session."""
-    record = await service.start(current_user)
-    return {
-        "status": record.status,
-        "attempt_count": record.attempt_count,
-        "consent_given": record.consent_given,
-        "message": _status_message(record.status),
-    }
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Initialize a fresh expiring identity verification session."""
+    service = IdentityVerificationService(db)
+    result = await service.start_verification(current_user)
+    await db.commit()
+    return result
 
 
-@router.post("/consent", status_code=status.HTTP_200_OK)
-async def record_consent(
+@router.post("/consent")
+async def submit_consent(
+    body: ConsentRequest,
     current_user: User = Depends(get_current_user),
-    service: VerificationOrchestrationService = Depends(_get_service),
-):
-    """Record that the user has read and accepted the verification consent."""
-    record = await service.record_consent(current_user)
-    return {
-        "consent_given": record.consent_given,
-        "consent_at": record.consent_at.isoformat() if record.consent_at else None,
-        "next_step": "DOCUMENT",
-        "message": "Consent recorded. Please upload your identity document.",
-    }
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Record explicit biometric & NID processing consent."""
+    service = IdentityVerificationService(db)
+    result = await service.record_consent(current_user, body.consent_given)
+    await db.commit()
+    return result
 
 
 @router.get("/challenge", response_model=ChallengeResponse)
 async def get_liveness_challenge(
+    session_id: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
-):
-    """
-    Get a randomized liveness challenge to display to the user.
-    Call this when the selfie capture page loads.
-    """
-    liveness = get_liveness_service()
-    challenge = liveness.generate_challenge()
-    return ChallengeResponse(
-        challenge_type=challenge.challenge_type,
-        instruction=challenge.instruction,
-    )
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Issue a fresh single-use liveness challenge nonce after NID screening passes."""
+    service = IdentityVerificationService(db)
+    result = await service.get_liveness_challenge(current_user, session_id=session_id)
+    await db.commit()
+    return result
 
 
 @router.post("/document", response_model=DocumentUploadResponse)
 async def upload_document(
     file: UploadFile = File(...),
+    document_type: str = Form("NID"),
+    session_id: str | None = Form(None),
     current_user: User = Depends(get_current_user),
-    service: VerificationOrchestrationService = Depends(_get_service),
-):
-    """
-    Upload NID/identity document image.
-    Returns face detection result and quality check outcome.
-    """
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Screen a Bangladesh NID image locally before opening the camera."""
+    service = IdentityVerificationService(db)
     file_bytes = await file.read()
-    content_type = file.content_type or "application/octet-stream"
-
+    content_type = file.content_type or "image/jpeg"
     result = await service.process_document(
-        user=current_user,
+        current_user,
         file_bytes=file_bytes,
         content_type=content_type,
+        document_type=document_type,
+        session_id=session_id,
     )
-    return DocumentUploadResponse(**result)
+    await db.commit()
+    return result
 
 
 @router.post("/selfie", response_model=SelfieUploadResponse)
 async def upload_selfie(
-    file: UploadFile = File(...),
+    frames: list[UploadFile] = File(...),
+    session_id: str = Form(...),
     challenge_type: str = Form(...),
-    challenge_completed: bool = Form(...),
+    challenge_nonce: str = Form(...),
     current_user: User = Depends(get_current_user),
-    service: VerificationOrchestrationService = Depends(_get_service),
-):
-    """
-    Submit live selfie frame + liveness challenge result.
-    """
-    selfie_bytes = await file.read()
-
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Evaluate a multi-frame selfie sequence on the server against the issued challenge."""
+    service = IdentityVerificationService(db)
+    frames_bytes = [await frame.read() for frame in frames]
     result = await service.process_selfie(
-        user=current_user,
-        selfie_bytes=selfie_bytes,
+        current_user,
+        frames_bytes=frames_bytes,
         challenge_type=challenge_type,
-        challenge_completed=challenge_completed,
+        challenge_nonce=challenge_nonce,
+        session_id=session_id,
     )
-    return SelfieUploadResponse(**result)
+    await db.commit()
+    return result
 
 
-@router.post("/complete", status_code=status.HTTP_200_OK)
+@router.post("/complete", response_model=CompleteResponse)
 async def complete_verification(
+    body: CompleteRequest | None = None,
     current_user: User = Depends(get_current_user),
-    service: VerificationOrchestrationService = Depends(_get_service),
-):
-    """
-    Run face matching and finalize verification status.
-    Call this after document and selfie have been accepted.
-    """
-    record = await service.complete_verification(current_user)
-    return {
-        "status": record.status,
-        "face_match_score": float(record.face_match_score) if record.face_match_score else None,
-        "liveness_score": float(record.liveness_score) if record.liveness_score else None,
-        "verified_at": record.verified_at.isoformat() if record.verified_at else None,
-        "attempt_count": record.attempt_count,
-        "message": _status_message(record.status),
-    }
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Run local SFace matching and finalize decision on FastAPI only."""
+    service = IdentityVerificationService(db)
+    result = await service.complete_verification(
+        current_user,
+        session_id=body.session_id if body else None,
+    )
+    await db.commit()
+    return result
 
 
 @router.get("/status", response_model=VerificationStatusResponse)
 async def get_verification_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
-    """
-    Get the current identity verification status for the authenticated user.
-    Returns safe, masked information only — no image paths or raw biometrics.
-    """
-    from app.repositories.identity_verification import IdentityVerificationRepository
-    repo = IdentityVerificationRepository(db)
-    record = await repo.get_by_user_id(current_user.id)
-
-    if not record:
-        return VerificationStatusResponse(
-            status=VerificationStatus.NOT_STARTED,
-            attempt_count=0,
-            document_type=None,
-            document_number_masked=None,
-            face_match_score=None,
-            liveness_score=None,
-            consent_given=False,
-            verified_at=None,
-            message=_status_message(VerificationStatus.NOT_STARTED),
-        )
-
-    return VerificationStatusResponse(
-        status=record.status,
-        attempt_count=record.attempt_count,
-        document_type=record.document_type,
-        document_number_masked=record.document_number_masked,
-        face_match_score=float(record.face_match_score) if record.face_match_score else None,
-        liveness_score=float(record.liveness_score) if record.liveness_score else None,
-        consent_given=record.consent_given,
-        verified_at=record.verified_at.isoformat() if record.verified_at else None,
-        message=_status_message(record.status),
-    )
+) -> Any:
+    """Return authoritative verification status and method metadata."""
+    service = IdentityVerificationService(db)
+    return await service.get_status(current_user)

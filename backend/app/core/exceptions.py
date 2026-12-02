@@ -238,6 +238,15 @@ class InternalServerException(RentHubException):
         )
 
 
+class VerificationUnavailableException(RentHubException):
+    def __init__(self, message: str = "Verification temporarily unavailable.") -> None:
+        super().__init__(
+            message=message,
+            code="VERIFICATION_UNAVAILABLE",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+
 # ─── Response Builders ───────────────────────────────────────────────────────
 
 def _error_response(

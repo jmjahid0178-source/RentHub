@@ -26,9 +26,10 @@ class VerificationStatus(str, Enum):
     NOT_STARTED = "NOT_STARTED"
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
+    INCONCLUSIVE = "INCONCLUSIVE"
     VERIFIED = "VERIFIED"
     FAILED = "FAILED"
-    MANUAL_REVIEW = "MANUAL_REVIEW"
+    MANUAL_REVIEW = "MANUAL_REVIEW"  # Legacy historical value only; unused by automated v2 flow
     REVOKED = "REVOKED"
 
 
@@ -44,34 +45,48 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     )
 
     # ── Status lifecycle
-    status: Mapped[str] = mapped_column(String(30), default=VerificationStatus.NOT_STARTED.value, nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(30), default=VerificationStatus.NOT_STARTED.value, nullable=False, index=True
+    )
     attempt_count: Mapped[int] = mapped_column(default=0, nullable=False)
 
-    # ── Document info
-    document_type: Mapped[str | None] = mapped_column(String(20), default="NID")
+    # ── Expiring per-attempt verification session
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    session_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    document_screened: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    card_format: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    # ── Document info (masked only; never store full NID or raw OCR dump)
+    document_type: Mapped[str | None] = mapped_column(String(40), default="NID")
     document_number_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     document_number_masked: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
-    # ── Storage filenames
+    # ── Transient private storage keys (wiped after completion/failure/expiry)
     document_image_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     selfie_image_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    # ── AI results
+    # ── Automated verification results
     face_match_score: Mapped[float | None] = mapped_column(Numeric(5, 4), nullable=True)
     liveness_score: Mapped[float | None] = mapped_column(Numeric(5, 4), nullable=True)
     liveness_challenge_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    liveness_challenge_nonce: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    id_photo_matched: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    verification_outcome: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    decision_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # ── Verification metadata
-    verification_method: Mapped[str | None] = mapped_column(String(50), default="DOCUMENT_SELFIE_FACE_MATCH")
-    verification_version: Mapped[str | None] = mapped_column(String(10), default="v1")
+    # ── Verification metadata (distinguishes v1/legacy vs v2_self_hosted)
+    verification_method: Mapped[str | None] = mapped_column(
+        String(60), default="SELF_HOSTED_BD_NID_TESSERACT_YUNET_SFACE"
+    )
+    verification_version: Mapped[str | None] = mapped_column(String(20), default="v2_self_hosted")
 
     # ── Consent
     consent_given: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # ── Timestamps & Admin Review
+    # ── Timestamps (legacy reviewer columns preserved read-only for prior records)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    
+
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -92,4 +107,4 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     )
 
     def __repr__(self) -> str:
-        return f"<IdentityVerification user_id={self.user_id} status={self.status}>"
+        return f"<IdentityVerification user_id={self.user_id} status={self.status} version={self.verification_version}>"
