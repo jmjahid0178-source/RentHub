@@ -61,9 +61,15 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     document_number_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     document_number_masked: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
-    # ── Transient private storage keys (wiped after completion/failure/expiry)
+    # ── Transient private storage keys
     document_image_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     selfie_image_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # ── Manual Admin Review Evidence & Extracted NID Fields (admin-only access)
+    nid_front_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    nid_back_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    selfie_frames_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extracted_info_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # ── Automated verification results
     face_match_score: Mapped[float | None] = mapped_column(Numeric(5, 4), nullable=True)

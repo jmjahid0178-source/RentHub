@@ -2,14 +2,22 @@ export type VerificationStatusValue =
   | "NOT_STARTED"
   | "PENDING"
   | "PROCESSING"
-  | "INCONCLUSIVE"
+  | "MANUAL_REVIEW"
   | "VERIFIED"
   | "FAILED"
   | "REVOKED";
 
-export type SupportedCardFormat =
-  | "BD_NID_SMART_CARD_FRONT"
-  | "BD_NID_CLASSIC_FRONT";
+export interface ExtractedNIDInfo {
+  full_name: string;
+  nid_number: string;
+  date_of_birth: string;
+  father_name: string;
+  mother_name: string;
+  address: string;
+  blood_group: string;
+  card_format?: string;
+  user_confirmed?: boolean;
+}
 
 export type ChallengeTypeValue =
   | "BLINK"
@@ -20,5 +28,6 @@ export type ChallengeTypeValue =
 export type VerificationStep =
   | "consent"
   | "document"
+  | "review-info"
   | "selfie"
   | "result";

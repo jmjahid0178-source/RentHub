@@ -1,20 +1,34 @@
 "use client";
 
-import { useState, useEffect, useRef, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   Camera,
   Loader2,
   AlertCircle,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
+  Video,
+  CheckCircle2,
 } from "lucide-react";
 import {
   identityVerificationApi,
   extractVerificationError,
-  ChallengeInfo,
 } from "@/features/identity-verification/api/identityVerificationApi";
+
+const GUIDED_STEPS = [
+  { label: "Look Straight", instruction: "Look straight into the camera" },
+  { label: "Turn Right", instruction: "Turn your head slightly to the RIGHT" },
+  { label: "Turn Left", instruction: "Turn your head slightly to the LEFT" },
+  { label: "Blink Eyes", instruction: "Blink your eyes once or twice" },
+  { label: "Smile", instruction: "Give a clear smile looking straight ahead" },
+];
+
+interface CapturedShot {
+  label: string;
+  blob: Blob;
+  previewUrl: string;
+}
 
 function captureCanvasBlob(
   video: HTMLVideoElement,
@@ -34,31 +48,53 @@ function captureCanvasBlob(
       return;
     }
     ctx.drawImage(video, 0, 0, width, height);
-    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.88);
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.86);
   });
 }
 
-function SelfieContent() {
+export default function VerifyIdentitySelfiePage() {
   const router = useRouter();
-  const params = useSearchParams();
-  const initialSessionId = params.get("session_id");
-
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  const [challenge, setChallenge] = useState<ChallengeInfo | null>(null);
-  const [loadingChallenge, setLoadingChallenge] = useState(true);
+  const [checkingPrereq, setCheckingPrereq] = useState(true);
   const [cameraReady, setCameraReady] = useState(false);
-  const [capturing, setCapturing] = useState(false);
-  const [captureProgress, setCaptureProgress] = useState<string>("");
+  const [recording, setRecording] = useState(false);
+  const [activeStepIdx, setActiveStepIdx] = useState<number>(-1);
+  const [shots, setShots] = useState<CapturedShot[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [documentRequiredError, setDocumentRequiredError] = useState(false);
 
   const stopCamera = () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
+    }
+    setCameraReady(false);
+  };
+
+  const startCamera = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setCameraReady(true);
+    } catch {
+      setError(
+        "Unable to access your camera. Please allow camera permission in your browser settings and try again."
+      );
     }
   };
 
@@ -67,155 +103,116 @@ function SelfieContent() {
 
     async function init() {
       try {
-        const ch = await identityVerificationApi.getChallenge(initialSessionId);
+        const st = await identityVerificationApi.getStatus();
         if (!active) return;
-        setChallenge(ch);
-        setLoadingChallenge(false);
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: "user",
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-          },
-          audio: false,
-        });
-        if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
+        if (st.status === "VERIFIED" || st.status === "MANUAL_REVIEW") {
+          router.replace("/verify-identity/result");
           return;
         }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
+        if (!st.has_nid_front || !st.has_nid_back) {
+          router.replace("/verify-identity/document");
+          return;
         }
-        setCameraReady(true);
-      } catch (err: unknown) {
+        if (!st.extracted_info?.user_confirmed) {
+          router.replace("/verify-identity/review-info");
+          return;
+        }
+
+        setCheckingPrereq(false);
+        await startCamera();
+      } catch {
         if (!active) return;
-        setLoadingChallenge(false);
-        const resp = (err as { response?: { status?: number } })?.response;
-        if (resp?.status === 400) {
-          setDocumentRequiredError(true);
-          setError(
-            extractVerificationError(
-              err,
-              "Bangladesh NID document screening must pass before opening the camera."
-            )
-          );
-        } else {
-          setError(
-            extractVerificationError(
-              err,
-              "Unable to start camera or verification challenge. Please allow camera access and try again."
-            )
-          );
-        }
+        setCheckingPrereq(false);
+        await startCamera();
       }
     }
 
     init();
-
     return () => {
       active = false;
       stopCamera();
     };
-  }, [initialSessionId]);
+  }, [router]);
 
-  const handleCaptureAndVerify = async () => {
-    if (!challenge || !videoRef.current || !canvasRef.current || capturing) {
-      return;
+  const handleStartGuidedCapture = async () => {
+    if (!videoRef.current || !canvasRef.current || recording) return;
+
+    setError(null);
+    setShots([]);
+    setRecording(true);
+
+    const captured: CapturedShot[] = [];
+    try {
+      for (let i = 0; i < GUIDED_STEPS.length; i += 1) {
+        setActiveStepIdx(i);
+        // Pause briefly (~600ms) on each prompt so user can perform the cue before capture
+        await new Promise((r) => setTimeout(r, 620));
+        if (!videoRef.current || !canvasRef.current) break;
+        const blob = await captureCanvasBlob(videoRef.current, canvasRef.current);
+        if (blob) {
+          captured.push({
+            label: GUIDED_STEPS[i].label,
+            blob,
+            previewUrl: URL.createObjectURL(blob),
+          });
+        }
+      }
+
+      if (captured.length < 3) {
+        setError("Could not capture enough frames. Please try recording again.");
+      } else {
+        setShots(captured);
+        stopCamera();
+      }
+    } finally {
+      setRecording(false);
+      setActiveStepIdx(-1);
     }
+  };
 
-    setCapturing(true);
+  const handleRetake = async () => {
+    shots.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+    setShots([]);
+    setError(null);
+    await startCamera();
+  };
+
+  const handleSubmitForReview = async () => {
+    if (shots.length < 2 || submitting) return;
+    setSubmitting(true);
     setError(null);
 
     try {
-      const targetFrames = Math.min(Math.max(challenge.min_frames || 3, 8), challenge.max_frames || 10);
-      const frames: Blob[] = [];
-
-      for (let i = 0; i < targetFrames; i += 1) {
-        if (i === 0) {
-          setCaptureProgress(`Frame 1 of ${targetFrames}: Look straight at the camera...`);
-        } else if (i >= targetFrames - 2) {
-          setCaptureProgress(`Frame ${i + 1} of ${targetFrames}: Look straight back at the camera...`);
-        } else {
-          setCaptureProgress(
-            `Frame ${i + 1} of ${targetFrames}: Perform now — ${challenge.instruction}`
-          );
-        }
-        const blob = await captureCanvasBlob(videoRef.current, canvasRef.current);
-        if (blob) {
-          frames.push(blob);
-        }
-        if (i < targetFrames - 1) {
-          await new Promise((r) => setTimeout(r, 420));
-        }
-      }
-
-      if (frames.length < (challenge.min_frames || 3)) {
-        setError("Could not capture enough clear camera frames. Please try again.");
-        setCapturing(false);
-        setCaptureProgress("");
-        return;
-      }
-
-      stopCamera();
-      setCaptureProgress("Evaluating liveness frames on RentHub server...");
-
-      const selfieResult = await identityVerificationApi.uploadSelfieFrames(
-        frames,
-        challenge.session_id,
-        challenge.challenge_type,
-        challenge.challenge_nonce
+      await identityVerificationApi.uploadFaceSequence(
+        shots.map((s) => s.blob),
+        shots.map((s) => s.label)
       );
-
-      if (!selfieResult.passed || selfieResult.status !== "SELFIE_ACCEPTED") {
-        router.push("/verify-identity/result");
-        return;
-      }
-
-      setCaptureProgress("Comparing facial embedding with NID portrait...");
-      await identityVerificationApi.complete(challenge.session_id);
       router.push("/verify-identity/result");
     } catch (err: unknown) {
       setError(
         extractVerificationError(
           err,
-          "Liveness submission failed. Please restart from NID screening."
+          "Failed to submit your face captures. Please try again."
         )
       );
-      setCapturing(false);
-      setCaptureProgress("");
+      setSubmitting(false);
     }
   };
 
-  if (loadingChallenge) {
+  if (checkingPrereq) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3">
         <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-        <p className="text-sm text-slate-600">Preparing secure liveness challenge...</p>
+        <p className="text-sm text-slate-600">Checking NID submission status...</p>
       </div>
     );
   }
 
-  if (documentRequiredError) {
-    return (
-      <div className="bg-white rounded-2xl border border-slate-200 p-8 flex flex-col items-center text-center gap-4">
-        <AlertCircle className="w-10 h-10 text-amber-500" />
-        <div>
-          <h1 className="text-lg font-bold text-slate-900">NID Screening Required First</h1>
-          <p className="text-sm text-slate-600 mt-1">{error}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => router.push("/verify-identity/document")}
-          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
-        >
-          Go to NID Capture
-        </button>
-      </div>
-    );
-  }
+  const currentPrompt =
+    activeStepIdx >= 0 && activeStepIdx < GUIDED_STEPS.length
+      ? GUIDED_STEPS[activeStepIdx]
+      : null;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col gap-5">
@@ -225,102 +222,166 @@ function SelfieContent() {
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 2 of 2 — Server-Evaluated Live Check
+            Step 4 of 4 — Guided Face Video Capture
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-            Live Selfie &amp; Movement Challenge
+            Record 3-Second Guided Face Check
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Look clearly into the camera and perform the movement prompt while RentHub captures multiple frames for server evaluation.
+            Follow each short prompt (look straight, turn right, turn left, blink, and smile). We will capture each pose for manual verification by our admin team.
           </p>
         </div>
       </div>
 
-      {challenge && (
-        <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-4 py-3.5 flex items-center gap-3">
-          <Sparkles className="w-5 h-5 text-indigo-600 flex-shrink-0" />
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
-              Challenge: {challenge.challenge_type.replace("_", " ")}
-            </p>
-            <p className="text-sm font-medium text-indigo-950 mt-0.5">{challenge.instruction}</p>
-          </div>
-        </div>
-      )}
-
-      <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-[4/3] flex items-center justify-center">
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className="w-full h-full object-cover scale-x-[-1]"
-        />
-        <canvas ref={canvasRef} className="hidden" />
-        {!cameraReady && !error && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-white/80 gap-2 bg-slate-900/70">
-            <Loader2 className="w-6 h-6 animate-spin" />
-            <span className="text-xs">Starting camera...</span>
-          </div>
-        )}
+      {/* Prompt checklist pills */}
+      <div className="flex flex-wrap gap-2">
+        {GUIDED_STEPS.map((step, idx) => {
+          const isCurrent = activeStepIdx === idx;
+          const isDone = (recording && activeStepIdx > idx) || shots.length > idx;
+          return (
+            <span
+              key={step.label}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                isCurrent
+                  ? "bg-indigo-600 text-white border-indigo-600 animate-pulse"
+                  : isDone
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-slate-50 text-slate-600 border-slate-200"
+              }`}
+            >
+              {isDone && !isCurrent && <CheckCircle2 className="w-3.5 h-3.5" />}
+              <span>
+                {idx + 1}. {step.label}
+              </span>
+            </span>
+          );
+        })}
       </div>
 
-      {captureProgress && (
-        <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-700 flex items-center gap-2.5">
-          <Loader2 className="w-4 h-4 animate-spin text-indigo-600 flex-shrink-0" />
-          <span>{captureProgress}</span>
-        </div>
-      )}
+      {shots.length === 0 ? (
+        <>
+          <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-[4/3] flex items-center justify-center">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover scale-x-[-1]"
+            />
+            <canvas ref={canvasRef} className="hidden" />
 
-      {error && (
-        <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start justify-between gap-3 text-sm text-red-700">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-            <span>{error}</span>
+            {recording && currentPrompt && (
+              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 bg-slate-950/80 text-white px-4 py-2.5 rounded-xl backdrop-blur">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-red-400">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
+                  REC
+                </span>
+                <span className="text-sm font-semibold text-center flex-1">
+                  {currentPrompt.instruction}
+                </span>
+                <span className="text-xs text-slate-300 font-mono">
+                  {activeStepIdx + 1}/{GUIDED_STEPS.length}
+                </span>
+              </div>
+            )}
+
+            {!cameraReady && !error && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-white/80 gap-2 bg-slate-900/70">
+                <Loader2 className="w-6 h-6 animate-spin" />
+                <span className="text-xs">Starting camera...</span>
+              </div>
+            )}
           </div>
+
+          {error && (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
+              <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={() => router.push("/verify-identity/document")}
-            className="text-xs font-semibold underline flex-shrink-0 flex items-center gap-1"
+            onClick={handleStartGuidedCapture}
+            disabled={!cameraReady || recording}
+            className="w-full py-3.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Restart</span>
+            {recording ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Recording guided poses ({activeStepIdx + 1}/{GUIDED_STEPS.length})...</span>
+              </>
+            ) : (
+              <>
+                <Video className="w-4 h-4" />
+                <span>Start 3-Second Guided Capture</span>
+              </>
+            )}
           </button>
-        </div>
+        </>
+      ) : (
+        <>
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs text-emerald-900">
+            <strong>All {shots.length} expression photos captured.</strong> Check that your face is clear and well-lit before submitting to our admin team.
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {shots.map((shot) => (
+              <div
+                key={shot.label}
+                className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col"
+              >
+                <img
+                  src={shot.previewUrl}
+                  alt={shot.label}
+                  className="w-full aspect-square object-cover scale-x-[-1]"
+                />
+                <span className="text-[11px] font-semibold text-slate-700 px-2 py-1.5 text-center truncate bg-white border-t border-slate-100">
+                  {shot.label}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
+              <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleRetake}
+              disabled={submitting}
+              className="px-4 py-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retake</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSubmitForReview}
+              disabled={submitting}
+              className="flex-1 py-3 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Submitting to admin review...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Submit for Verification Review</span>
+                </>
+              )}
+            </button>
+          </div>
+        </>
       )}
-
-      <button
-        type="button"
-        onClick={handleCaptureAndVerify}
-        disabled={!cameraReady || capturing || !challenge}
-        className="w-full py-3 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-      >
-        {capturing ? (
-          <>
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Verifying frames...</span>
-          </>
-        ) : (
-          <>
-            <ShieldCheck className="w-4 h-4" />
-            <span>Capture Live Frames &amp; Verify</span>
-          </>
-        )}
-      </button>
     </div>
-  );
-}
-
-export default function VerifyIdentitySelfiePage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="flex items-center justify-center py-20">
-          <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
-        </div>
-      }
-    >
-      <SelfieContent />
-    </Suspense>
   );
 }

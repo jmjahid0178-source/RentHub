@@ -1,47 +1,37 @@
 """
-RentHub — Self-Hosted Automated Identity Verification Orchestrator
+RentHub — Manual Admin Identity Verification Service
 
-Pipeline (all local, no external KYC/OCR/face APIs, no admin review):
-1. `start_verification` / `record_consent`: initializes an expiring attempt session.
-2. `process_document`: screens the upload BEFORE the camera opens using local Tesseract OCR
-   (`eng+ben`) + Bangladesh NID layout cues + YuNet designated left-side portrait check.
-   Stores ONLY the cropped portrait transiently in session-scoped private storage.
-3. `get_liveness_challenge`: issues a single-use challenge nonce bound to the active session.
-4. `process_selfie`: evaluates multiple server-side frames via OpenCV YuNet landmarks &
-   motion/blink checks (never trusts any client boolean).
-5. `complete_verification`: compares the transient NID portrait and selfie frame using
-   OpenCV SFace cosine similarity, enforces `IDENTITY_AUTO_APPROVAL_ENABLED`, and always
-   deletes transient evidence in a `finally` block.
+Steps:
+1. Consent (`record_consent`)
+2. Bangladesh NID Front & Back Upload + Local OCR Extraction (`process_documents`)
+3. Customer Recheck & Confirmation of Extracted Info (`confirm_extracted_info`)
+4. Guided 2–3s Multi-Expression Camera Capture (`process_face_video_frames`:
+   Look Straight / Turn Right / Turn Left / Blink Eyes / Smile) -> submits as `MANUAL_REVIEW`
+5. Admin Dashboard Review (`admin_review`: APPROVE / REJECT / REQUEST_RETRY / REVOKE)
 """
 
 from __future__ import annotations
 
+import json
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.exceptions import VerificationUnavailableException
+from app.core.exceptions import NotFoundException
 from app.core.logging import get_logger
 from app.models.identity_verification import IdentityVerification, VerificationStatus
 from app.models.user import User
 from app.repositories.identity_verification import IdentityVerificationRepository
 from app.repositories.user import UserRepository
-from app.services.identity_verification.face_recognition_service import (
-    FaceRecognitionService,
-    get_face_recognition_service,
-)
-from app.services.identity_verification.liveness import (
-    LivenessService,
-    get_liveness_service,
-)
-from app.services.identity_verification.nid_screening import (
-    SUPPORTED_NID_FORMATS,
-    BangladeshNIDScreeningService,
-    get_nid_screening_service,
+from app.services.identity_verification.face_detection import decode_image_bgr
+from app.services.identity_verification.nid_extractor import (
+    NIDExtractionService,
+    encode_bgr_to_jpeg_data_uri,
+    get_nid_extraction_service,
 )
 from app.services.identity_verification.private_storage import (
     PrivateStorageService,
@@ -50,51 +40,66 @@ from app.services.identity_verification.private_storage import (
 
 logger = get_logger(__name__)
 
-VERIFICATION_VERSION_V2 = "v2_self_hosted"
-VERIFICATION_METHOD_V2 = "SELF_HOSTED_BD_NID_TESSERACT_YUNET_SFACE"
-SUPPORTED_DOCUMENT_FORMATS = list(SUPPORTED_NID_FORMATS)
+VERIFICATION_VERSION_MANUAL = "v3_manual_review"
+VERIFICATION_METHOD_MANUAL = "MANUAL_ADMIN_REVIEW"
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _ensure_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
+def _mask_nid(nid: str | None) -> str | None:
+    cleaned = (nid or "").strip()
+    if not cleaned:
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    if len(cleaned) <= 4:
+        return "****"
+    return f"{'*' * (len(cleaned) - 4)}{cleaned[-4:]}"
+
+
+def _parse_json_dict(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _parse_json_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
 
 
 class IdentityVerificationService:
-    """Orchestrates the automated self-hosted Bangladesh NID + face pipeline."""
+    """Orchestrates the 6-step manual NID + guided face verification workflow."""
 
     def __init__(
         self,
         db: AsyncSession,
         storage: PrivateStorageService | None = None,
-        nid_screening: BangladeshNIDScreeningService | None = None,
-        face_recognition: FaceRecognitionService | None = None,
-        liveness: LivenessService | None = None,
+        extractor: NIDExtractionService | None = None,
     ) -> None:
         self.db = db
         self.repo = IdentityVerificationRepository(db)
         self.user_repo = UserRepository(db)
         self.storage = storage or get_private_storage()
-        self.nid_screening = nid_screening or get_nid_screening_service()
-        self.face_recognition = face_recognition or get_face_recognition_service()
-        self.liveness = liveness or get_liveness_service()
+        self.extractor = extractor or get_nid_extraction_service()
 
     async def get_or_create_record(self, user: User) -> IdentityVerification:
-        self.storage.cleanup_expired_sessions()
         record = await self.repo.get_by_user_id(user.id)
         if not record:
             record = IdentityVerification(
                 user_id=user.id,
                 status=user.identity_verification_status or VerificationStatus.NOT_STARTED.value,
-                verification_method=VERIFICATION_METHOD_V2,
-                verification_version=VERIFICATION_VERSION_V2,
+                verification_method=VERIFICATION_METHOD_MANUAL,
+                verification_version=VERIFICATION_VERSION_MANUAL,
             )
             self.db.add(record)
             await self.db.flush()
@@ -107,20 +112,6 @@ class IdentityVerificationService:
             user_obj.identity_verification_status = new_status.value
             await self.db.flush()
 
-    def _clear_transient_fields(self, record: IdentityVerification) -> None:
-        record.session_id = None
-        record.session_expires_at = None
-        record.document_screened = False
-        record.document_image_filename = None
-        record.selfie_image_filename = None
-        record.liveness_challenge_nonce = None
-
-    async def _wipe_session(self, record: IdentityVerification) -> None:
-        active_session = record.session_id
-        self._clear_transient_fields(record)
-        if active_session:
-            await self.storage.cleanup_session_dir(active_session)
-
     async def start_verification(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
@@ -128,52 +119,34 @@ class IdentityVerificationService:
             return {
                 "status": VerificationStatus.VERIFIED.value,
                 "already_verified": True,
-                "session_id": None,
-                "expires_at": None,
-                "supported_formats": SUPPORTED_DOCUMENT_FORMATS,
-                "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                "verification_version": record.verification_version,
-                "message": "Identity is already verified.",
+                "message": "Your identity is already verified.",
             }
 
-        await self._wipe_session(record)
-        new_session_id = uuid.uuid4().hex
-        expires_at = _utcnow() + timedelta(minutes=settings.IDENTITY_SESSION_TTL_MINUTES)
+        if record.status == VerificationStatus.MANUAL_REVIEW.value:
+            return {
+                "status": VerificationStatus.MANUAL_REVIEW.value,
+                "already_verified": False,
+                "message": "Your verification submission is currently under admin review.",
+            }
 
         record.status = VerificationStatus.PENDING.value
-        record.session_id = new_session_id
-        record.session_expires_at = expires_at
-        record.document_screened = False
-        record.card_format = None
-        record.face_match_score = None
-        record.liveness_score = None
-        record.liveness_challenge_type = None
-        record.liveness_challenge_nonce = None
-        record.id_photo_matched = False
-        record.verification_outcome = None
+        record.verification_method = VERIFICATION_METHOD_MANUAL
+        record.verification_version = VERIFICATION_VERSION_MANUAL
         record.decision_reason = None
-        record.verification_method = VERIFICATION_METHOD_V2
-        record.verification_version = VERIFICATION_VERSION_V2
-
         await self._sync_user_status(user.id, VerificationStatus.PENDING)
         await self.db.flush()
 
         return {
             "status": record.status,
             "already_verified": False,
-            "session_id": new_session_id,
-            "expires_at": expires_at.isoformat(),
-            "supported_formats": SUPPORTED_DOCUMENT_FORMATS,
-            "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-            "verification_version": record.verification_version,
-            "message": "Verification session initialized.",
+            "message": "Manual verification session initialized.",
         }
 
     async def record_consent(self, user: User, consent_given: bool) -> dict[str, Any]:
         if not consent_given:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Biometric consent is required to proceed.",
+                detail="Consent is required before uploading identity documents.",
             )
 
         record = await self.get_or_create_record(user)
@@ -186,14 +159,16 @@ class IdentityVerificationService:
             "consent_at": record.consent_at.isoformat() if record.consent_at else None,
         }
 
-    async def process_document(
+    async def process_documents(
         self,
         user: User,
-        file_bytes: bytes,
-        content_type: str,
-        document_type: str = "NID",
-        session_id: str | None = None,
-        filename: str | None = None,
+        *,
+        front_bytes: bytes,
+        front_content_type: str,
+        front_filename: str | None,
+        back_bytes: bytes,
+        back_content_type: str,
+        back_filename: str | None,
     ) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
@@ -206,195 +181,109 @@ class IdentityVerificationService:
         if not record.consent_given:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Biometric consent must be recorded before uploading an NID document.",
+                detail="Please accept verification consent before uploading NID images.",
             )
 
-        if not self.storage.validate_content_type(
-            content_type, file_bytes=file_bytes, filename=filename
+        for label, raw, ctype, fname in (
+            ("NID Front", front_bytes, front_content_type, front_filename),
+            ("NID Back", back_bytes, back_content_type, back_filename),
         ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid file type. Allowed formats: JPEG, PNG, WebP, HEIC.",
-            )
-
-        if not self.storage.validate_file_size(file_bytes):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"File exceeds maximum size of {settings.IDENTITY_DOCUMENT_MAX_SIZE_MB}MB.",
-            )
-
-        # Clean up any previous attempt's transient evidence first
-        await self._wipe_session(record)
-
-        active_session_id = uuid.uuid4().hex
-        expires_at = _utcnow() + timedelta(minutes=settings.IDENTITY_SESSION_TTL_MINUTES)
+            if not self.storage.validate_content_type(ctype, file_bytes=raw, filename=fname):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid {label} file format. Allowed formats: JPEG, PNG, WebP, HEIC.",
+                )
+            if not self.storage.validate_file_size(raw):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{label} image exceeds maximum size of {settings.IDENTITY_DOCUMENT_MAX_SIZE_MB}MB.",
+                )
 
         try:
-            screening = await self.nid_screening.screen_document(file_bytes)
-        except VerificationUnavailableException:
-            record.attempt_count += 1
-            record.status = VerificationStatus.FAILED.value
-            record.id_photo_matched = False
-            record.verification_outcome = "SYSTEM_UNAVAILABLE"
-            record.decision_reason = "Verification temporarily unavailable."
-            record.verification_method = VERIFICATION_METHOD_V2
-            record.verification_version = VERIFICATION_VERSION_V2
-            self._clear_transient_fields(record)
-            await self.db.flush()
-            raise
+            bundle = await self.extractor.process_nid_pair(front_bytes, back_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        if not screening.passed or screening.portrait_crop_bytes is None:
-            record.attempt_count += 1
-            record.status = VerificationStatus.FAILED.value
-            record.document_type = document_type
-            record.card_format = screening.card_format
-            record.document_number_masked = screening.document_number_masked
-            record.document_screened = False
-            record.id_photo_matched = False
-            record.face_match_score = None
-            record.liveness_score = None
-            record.verification_outcome = "DOCUMENT_REJECTED"
-            record.decision_reason = (
-                screening.error
-                or "This image could not be verified as a readable Bangladesh NID front card. Please capture a clear photo of your card."
-            )
-            record.verification_method = VERIFICATION_METHOD_V2
-            record.verification_version = VERIFICATION_VERSION_V2
-            self._clear_transient_fields(record)
-            await self.storage.cleanup_session_dir(active_session_id)
-            await self._sync_user_status(user.id, VerificationStatus.FAILED)
-            await self.db.flush()
-
-            logger.info(
-                "identity_document_rejected",
-                user_id=str(user.id),
-                card_format=screening.card_format,
-            )
-            return {
-                "status": "DOCUMENT_REJECTED",
-                "passed": False,
-                "card_format": screening.card_format,
-                "face_detected": False,
-                "document_number_masked": screening.document_number_masked,
-                "session_id": None,
-                "expires_at": None,
-                "supported_formats": SUPPORTED_DOCUMENT_FORMATS,
-                "message": record.decision_reason,
-            }
-
-        # Store ONLY the cropped designated NID portrait transiently for the active session
-        portrait_key = await self.storage.save_document_image(
-            screening.portrait_crop_bytes,
-            "image/png",
-            session_id=active_session_id,
-        )
-
-        record.status = VerificationStatus.PENDING.value
-        record.session_id = active_session_id
-        record.session_expires_at = expires_at
+        extracted = bundle.extracted_info
+        record.nid_front_image_data = bundle.front_data_uri
+        record.nid_back_image_data = bundle.back_data_uri
+        record.extracted_info_json = json.dumps(extracted, ensure_ascii=False)
+        record.document_type = "NID"
+        record.card_format = extracted.get("card_format") or "BD_NID"
+        record.document_number_masked = _mask_nid(extracted.get("nid_number"))
         record.document_screened = True
-        record.card_format = screening.card_format
-        record.document_type = document_type
-        record.document_number_masked = screening.document_number_masked
-        record.document_image_filename = portrait_key
-        record.selfie_image_filename = None
-        record.liveness_challenge_type = None
-        record.liveness_challenge_nonce = None
-        record.liveness_score = None
-        record.face_match_score = None
-        record.id_photo_matched = False
-        record.verification_outcome = None
+        record.status = VerificationStatus.PENDING.value
+        record.verification_method = VERIFICATION_METHOD_MANUAL
+        record.verification_version = VERIFICATION_VERSION_MANUAL
         record.decision_reason = None
-        record.verification_method = VERIFICATION_METHOD_V2
-        record.verification_version = VERIFICATION_VERSION_V2
 
         await self._sync_user_status(user.id, VerificationStatus.PENDING)
         await self.db.flush()
 
-        logger.info(
-            "identity_document_accepted",
-            user_id=str(user.id),
-            card_format=screening.card_format,
-        )
+        logger.info("manual_nid_documents_stored", user_id=str(user.id), card_format=record.card_format)
+
         return {
-            "status": "DOCUMENT_ACCEPTED",
-            "passed": True,
-            "card_format": screening.card_format,
-            "face_detected": True,
-            "document_number_masked": screening.document_number_masked,
-            "session_id": active_session_id,
-            "expires_at": expires_at.isoformat(),
-            "supported_formats": SUPPORTED_DOCUMENT_FORMATS,
-            "message": "Bangladesh NID screened successfully. Continue to live selfie capture.",
+            "status": "DOCUMENTS_UPLOADED",
+            "extracted_info": extracted,
+            "card_format": record.card_format,
+            "document_number_masked": record.document_number_masked,
+            "message": "NID front and back photos uploaded. Please carefully recheck the extracted information before continuing.",
         }
 
-    async def get_liveness_challenge(
+    async def confirm_extracted_info(
         self,
         user: User,
-        session_id: str | None = None,
+        payload: dict[str, Any],
     ) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
-        if not record.consent_given:
+        if not record.nid_front_image_data or not record.nid_back_image_data:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Biometric consent is required first.",
+                detail="Please upload both NID front and back images before confirming your details.",
             )
 
-        if (
-            not record.document_screened
-            or not record.session_id
-            or not record.document_image_filename
-        ):
+        existing = _parse_json_dict(record.extracted_info_json)
+        full_name = str(payload.get("full_name") or "").strip()
+        nid_number = str(payload.get("nid_number") or "").strip()
+        date_of_birth = str(payload.get("date_of_birth") or "").strip()
+        father_name = str(payload.get("father_name") or "").strip()
+        mother_name = str(payload.get("mother_name") or "").strip()
+        address = str(payload.get("address") or "").strip()
+        blood_group = str(payload.get("blood_group") or "").strip()
+
+        if not full_name or not nid_number or not date_of_birth:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Document screening must pass before opening the liveness check.",
+                detail="Full Name, NID Number, and Date of Birth are required.",
             )
 
-        if session_id and session_id != record.session_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Verification session mismatch. Please capture your NID again.",
-            )
+        confirmed = {
+            "full_name": full_name,
+            "nid_number": nid_number,
+            "date_of_birth": date_of_birth,
+            "father_name": father_name,
+            "mother_name": mother_name,
+            "address": address,
+            "blood_group": blood_group,
+            "card_format": existing.get("card_format") or record.card_format or "BD_NID",
+            "user_confirmed": True,
+        }
 
-        expires_at = _ensure_utc(record.session_expires_at)
-        if expires_at is None or _utcnow() > expires_at:
-            await self._wipe_session(record)
-            record.status = VerificationStatus.INCONCLUSIVE.value
-            record.verification_outcome = "SESSION_EXPIRED"
-            record.decision_reason = "Verification session expired. Please restart with a fresh NID capture."
-            await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-            await self.db.flush()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=record.decision_reason,
-            )
-
-        challenge = self.liveness.generate_challenge()
-        # Keep session valid at least through the short challenge window
-        fresh_expiry = _utcnow() + timedelta(minutes=settings.IDENTITY_SESSION_TTL_MINUTES)
-        record.session_expires_at = fresh_expiry
-        record.liveness_challenge_type = challenge.challenge_type
-        record.liveness_challenge_nonce = challenge.challenge_nonce
+        record.extracted_info_json = json.dumps(confirmed, ensure_ascii=False)
+        record.document_number_masked = _mask_nid(nid_number)
         await self.db.flush()
 
         return {
-            "session_id": record.session_id,
-            "challenge_type": challenge.challenge_type,
-            "challenge_nonce": challenge.challenge_nonce,
-            "instruction": challenge.instruction,
-            "expires_at": fresh_expiry.isoformat(),
-            "min_frames": settings.IDENTITY_LIVENESS_MIN_FRAMES,
-            "max_frames": settings.IDENTITY_LIVENESS_MAX_FRAMES,
+            "status": "INFO_CONFIRMED",
+            "extracted_info": confirmed,
+            "message": "NID details confirmed. Continue to guided face capture.",
         }
 
-    async def process_selfie(
+    async def process_face_video_frames(
         self,
         user: User,
-        frames_bytes: list[bytes],
-        challenge_type: str,
-        challenge_nonce: str,
-        session_id: str,
+        frames: list[tuple[str, bytes]],
     ) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
@@ -404,337 +293,187 @@ class IdentityVerificationService:
                 detail="Identity is already verified.",
             )
 
-        if not record.document_screened or not record.session_id or not record.document_image_filename:
+        if not record.nid_front_image_data or not record.nid_back_image_data:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please complete Bangladesh NID screening before submitting a selfie.",
+                detail="Please upload both NID front and back images first.",
             )
 
-        expires_at = _ensure_utc(record.session_expires_at)
-        if (
-            session_id != record.session_id
-            or not record.liveness_challenge_nonce
-            or challenge_nonce != record.liveness_challenge_nonce
-            or expires_at is None
-            or _utcnow() > expires_at
-        ):
-            await self._wipe_session(record)
-            record.attempt_count += 1
-            record.status = VerificationStatus.INCONCLUSIVE.value
-            record.id_photo_matched = False
-            record.verification_outcome = "SESSION_EXPIRED"
-            record.decision_reason = "Liveness session expired or invalid. Please start a fresh attempt."
-            record.verification_method = VERIFICATION_METHOD_V2
-            record.verification_version = VERIFICATION_VERSION_V2
-            await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-            await self.db.flush()
-            return {
-                "status": "INCONCLUSIVE",
-                "passed": False,
-                "liveness_score": 0.0,
-                "can_retry": True,
-                "id_photo_matched": False,
-                "session_id": None,
-                "message": record.decision_reason,
-            }
-
-        # Single-use nonce: consume immediately so it cannot be replayed
-        expected_challenge = record.liveness_challenge_type
-        record.liveness_challenge_nonce = None
-
-        if not frames_bytes:
+        extracted = _parse_json_dict(record.extracted_info_json)
+        if not extracted.get("user_confirmed"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Camera frame sequence is required.",
+                detail="Please recheck and confirm your extracted NID information first.",
             )
 
-        for frame in frames_bytes:
-            if not self.storage.validate_file_size(frame):
-                await self._wipe_session(record)
-                await self.db.flush()
+        if len(frames) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please complete the guided camera capture (at least 2 expression frames required).",
+            )
+
+        encoded_frames: list[dict[str, str]] = []
+        for idx, (label, raw) in enumerate(frames[:8]):
+            if not self.storage.validate_file_size(raw):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Selfie frame exceeds maximum size of {settings.IDENTITY_DOCUMENT_MAX_SIZE_MB}MB.",
+                    detail="Captured camera frame exceeds size limit.",
                 )
-
-        try:
-            liveness_res = await self.liveness.verify_frames(
-                frames_bytes=frames_bytes,
-                challenge_type=challenge_type,
-                expected_challenge_type=expected_challenge,
-                session_expires_at=expires_at,
+            bgr = decode_image_bgr(raw)
+            if bgr is None:
+                continue
+            data_uri = encode_bgr_to_jpeg_data_uri(bgr, max_dim=640, quality=78)
+            encoded_frames.append(
+                {
+                    "label": (label or f"Step {idx + 1}").strip()[:60],
+                    "image": data_uri,
+                }
             )
-        except VerificationUnavailableException:
-            await self._wipe_session(record)
-            record.attempt_count += 1
-            record.status = VerificationStatus.FAILED.value
-            record.id_photo_matched = False
-            record.verification_outcome = "SYSTEM_UNAVAILABLE"
-            record.decision_reason = "Verification temporarily unavailable."
-            await self.db.flush()
-            raise
 
-        liveness_score = round(float(liveness_res.confidence), 4)
-        record.liveness_score = liveness_score
-        record.liveness_challenge_type = challenge_type
-
-        if not liveness_res.passed or liveness_res.selected_frame_bytes is None:
-            await self._wipe_session(record)
-            record.attempt_count += 1
-            record.status = VerificationStatus.INCONCLUSIVE.value
-            record.face_match_score = None
-            record.id_photo_matched = False
-            record.verification_outcome = "LIVENESS_INCONCLUSIVE"
-            record.decision_reason = (
-                liveness_res.error
-                or "Liveness check was inconclusive. Please try again in even lighting."
+        if not encoded_frames:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Could not decode captured face images. Please retake using your camera.",
             )
-            record.verification_method = VERIFICATION_METHOD_V2
-            record.verification_version = VERIFICATION_VERSION_V2
-            await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-            await self.db.flush()
 
-            logger.info(
-                "identity_liveness_inconclusive",
-                user_id=str(user.id),
-                liveness_score=liveness_score,
-            )
-            return {
-                "status": "INCONCLUSIVE",
-                "passed": False,
-                "liveness_score": liveness_score,
-                "can_retry": True,
-                "id_photo_matched": False,
-                "session_id": None,
-                "message": record.decision_reason,
-            }
-
-        selfie_key = await self.storage.save_selfie_image(
-            liveness_res.selected_frame_bytes,
-            "image/jpeg",
-            session_id=record.session_id,
-        )
-        record.selfie_image_filename = selfie_key
-        record.status = VerificationStatus.PROCESSING.value
+        record.selfie_frames_data = json.dumps(encoded_frames, ensure_ascii=False)
+        record.attempt_count += 1
+        record.status = VerificationStatus.MANUAL_REVIEW.value
         record.id_photo_matched = False
+        record.verification_outcome = "PENDING_ADMIN_REVIEW"
+        record.verification_method = VERIFICATION_METHOD_MANUAL
+        record.verification_version = VERIFICATION_VERSION_MANUAL
+        record.decision_reason = (
+            "Your NID images, confirmed details, and live face capture sequence have been submitted. "
+            "An administrator is reviewing your verification and will approve your account shortly."
+        )
+
+        await self._sync_user_status(user.id, VerificationStatus.MANUAL_REVIEW)
         await self.db.flush()
 
         logger.info(
-            "identity_selfie_accepted",
+            "manual_verification_submitted",
             user_id=str(user.id),
-            liveness_score=liveness_score,
+            frames_count=len(encoded_frames),
         )
+
         return {
-            "status": "SELFIE_ACCEPTED",
-            "passed": True,
-            "liveness_score": liveness_score,
-            "can_retry": False,
-            "id_photo_matched": False,
-            "session_id": record.session_id,
-            "message": "Live selfie frames accepted. Completing face verification.",
+            "status": VerificationStatus.MANUAL_REVIEW.value,
+            "frames_saved": len(encoded_frames),
+            "verification_outcome": record.verification_outcome,
+            "verification_version": record.verification_version,
+            "message": record.decision_reason,
         }
 
-    async def complete_verification(
-        self,
-        user: User,
-        session_id: str | None = None,
-    ) -> dict[str, Any]:
+    async def complete_verification(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
-
-        if record.status == VerificationStatus.VERIFIED.value:
-            return {
-                "status": VerificationStatus.VERIFIED.value,
-                "face_match_score": float(record.face_match_score) if record.face_match_score is not None else None,
-                "liveness_score": float(record.liveness_score) if record.liveness_score is not None else None,
-                "id_photo_matched": bool(record.id_photo_matched),
-                "verification_outcome": record.verification_outcome or "ALREADY_VERIFIED",
-                "verification_version": record.verification_version,
-                "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                "can_retry": False,
-                "message": "Your identity is verified.",
-            }
-
-        active_session = record.session_id
-        try:
-            expires_at = _ensure_utc(record.session_expires_at)
-            if (
-                not active_session
-                or (session_id is not None and session_id != active_session)
-                or expires_at is None
-                or _utcnow() > expires_at
-                or not record.document_screened
-                or not record.document_image_filename
-                or not record.selfie_image_filename
-                or record.liveness_score is None
-                or float(record.liveness_score) < settings.IDENTITY_LIVENESS_MIN_SCORE
-            ):
-                record.attempt_count += 1
-                record.status = VerificationStatus.INCONCLUSIVE.value
-                record.id_photo_matched = False
-                record.verification_outcome = "INCONCLUSIVE"
-                record.decision_reason = (
-                    "Document screening and live selfie checks were incomplete or expired for this attempt. Please try again."
-                )
-                record.verification_method = VERIFICATION_METHOD_V2
-                record.verification_version = VERIFICATION_VERSION_V2
-                await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-                await self.db.flush()
-                return {
-                    "status": record.status,
-                    "face_match_score": None,
-                    "liveness_score": float(record.liveness_score) if record.liveness_score is not None else None,
-                    "id_photo_matched": False,
-                    "verification_outcome": record.verification_outcome,
-                    "verification_version": record.verification_version,
-                    "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                    "can_retry": True,
-                    "message": record.decision_reason,
-                }
-
-            portrait_bytes = await self.storage.load_file(record.document_image_filename)
-            selfie_bytes = await self.storage.load_file(record.selfie_image_filename)
-            if not portrait_bytes or not selfie_bytes:
-                record.attempt_count += 1
-                record.status = VerificationStatus.INCONCLUSIVE.value
-                record.id_photo_matched = False
-                record.verification_outcome = "EVIDENCE_EXPIRED"
-                record.decision_reason = "Transient verification files expired. Please start a fresh attempt."
-                await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-                await self.db.flush()
-                return {
-                    "status": record.status,
-                    "face_match_score": None,
-                    "liveness_score": float(record.liveness_score) if record.liveness_score is not None else None,
-                    "id_photo_matched": False,
-                    "verification_outcome": record.verification_outcome,
-                    "verification_version": VERIFICATION_VERSION_V2,
-                    "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                    "can_retry": True,
-                    "message": record.decision_reason,
-                }
-
-            portrait_embedding = await self.face_recognition.generate_embedding(portrait_bytes)
-            selfie_embedding = await self.face_recognition.generate_embedding(selfie_bytes)
-
-            if portrait_embedding is None or selfie_embedding is None:
-                record.attempt_count += 1
-                record.status = VerificationStatus.INCONCLUSIVE.value
-                record.id_photo_matched = False
-                record.face_match_score = None
-                record.verification_outcome = "FACE_EXTRACTION_INCONCLUSIVE"
-                record.decision_reason = "Could not extract a clear facial template from both captures. Please try again."
-                record.verification_method = VERIFICATION_METHOD_V2
-                record.verification_version = VERIFICATION_VERSION_V2
-                await self._sync_user_status(user.id, VerificationStatus.INCONCLUSIVE)
-                await self.db.flush()
-                return {
-                    "status": record.status,
-                    "face_match_score": None,
-                    "liveness_score": float(record.liveness_score),
-                    "id_photo_matched": False,
-                    "verification_outcome": record.verification_outcome,
-                    "verification_version": record.verification_version,
-                    "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                    "can_retry": True,
-                    "message": record.decision_reason,
-                }
-
-            comparison = self.face_recognition.compare_embeddings(portrait_embedding, selfie_embedding)
-            score = round(float(comparison.similarity_score), 4)
-            record.face_match_score = score
-            record.attempt_count += 1
-            record.verification_method = VERIFICATION_METHOD_V2
-            record.verification_version = VERIFICATION_VERSION_V2
-
-            if comparison.passed:
-                record.id_photo_matched = True
-                record.verification_outcome = "ID_PHOTO_MATCHED"
-                if settings.IDENTITY_AUTO_APPROVAL_ENABLED:
-                    final_status = VerificationStatus.VERIFIED
-                    record.verified_at = _utcnow()
-                    record.retention_expires_at = _utcnow()
-                    record.decision_reason = "ID photo matched"
-                else:
-                    # Auto-approval remains disabled until liveness & threshold benchmarks pass
-                    final_status = VerificationStatus.INCONCLUSIVE
-                    record.verified_at = None
-                    record.decision_reason = (
-                        "ID photo matched on automated screening, but automatic booking approval is "
-                        "currently disabled until liveness and face-match thresholds are evaluated on representative captures."
-                    )
-            elif score >= settings.IDENTITY_SFACE_INCONCLUSIVE_THRESHOLD:
-                final_status = VerificationStatus.INCONCLUSIVE
-                record.id_photo_matched = False
-                record.verified_at = None
-                record.verification_outcome = "INCONCLUSIVE"
-                record.decision_reason = (
-                    "Face match score was inconclusive. Please retry in bright, even lighting without glare."
-                )
-            else:
-                final_status = VerificationStatus.FAILED
-                record.id_photo_matched = False
-                record.verified_at = None
-                record.verification_outcome = "FACE_MISMATCH"
-                record.decision_reason = "Selfie face did not match the NID card portrait."
-
-            record.status = final_status.value
-            await self._sync_user_status(user.id, final_status)
-            await self.db.flush()
-
-            logger.info(
-                "identity_verification_completed",
-                user_id=str(user.id),
-                status=final_status.value,
-                id_photo_matched=record.id_photo_matched,
-                face_match_score=score,
-                auto_approval_enabled=settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-            )
-
-            return {
-                "status": final_status.value,
-                "face_match_score": score,
-                "liveness_score": float(record.liveness_score),
-                "id_photo_matched": record.id_photo_matched,
-                "verification_outcome": record.verification_outcome,
-                "verification_version": record.verification_version,
-                "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
-                "can_retry": final_status != VerificationStatus.VERIFIED,
-                "message": record.decision_reason,
-            }
-        except VerificationUnavailableException:
-            record.attempt_count += 1
-            record.status = VerificationStatus.FAILED.value
-            record.id_photo_matched = False
-            record.verification_outcome = "SYSTEM_UNAVAILABLE"
-            record.decision_reason = "Verification temporarily unavailable."
-            await self._sync_user_status(user.id, VerificationStatus.FAILED)
-            await self.db.flush()
-            raise
-        finally:
-            self._clear_transient_fields(record)
-            if active_session:
-                await self.storage.cleanup_session_dir(active_session)
-            await self.db.flush()
+        return {
+            "status": record.status,
+            "verification_outcome": record.verification_outcome,
+            "verification_version": record.verification_version,
+            "message": record.decision_reason or "Verification status retrieved.",
+        }
 
     async def get_status(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
+        extracted = _parse_json_dict(record.extracted_info_json)
+        frames = _parse_json_list(record.selfie_frames_data)
         return {
             "status": record.status,
             "attempt_count": record.attempt_count,
             "card_format": record.card_format,
             "document_type": record.document_type,
             "document_number_masked": record.document_number_masked,
-            "face_match_score": float(record.face_match_score) if record.face_match_score is not None else None,
-            "liveness_score": float(record.liveness_score) if record.liveness_score is not None else None,
+            "extracted_info": extracted,
+            "has_nid_front": bool(record.nid_front_image_data),
+            "has_nid_back": bool(record.nid_back_image_data),
+            "face_frames_count": len(frames),
             "id_photo_matched": bool(record.id_photo_matched),
             "verification_outcome": record.verification_outcome,
             "decision_reason": record.decision_reason,
+            "review_notes": record.review_notes,
             "verification_method": record.verification_method,
             "verification_version": record.verification_version,
-            "auto_approval_enabled": settings.IDENTITY_AUTO_APPROVAL_ENABLED,
             "consent_given": record.consent_given,
             "consent_at": record.consent_at,
             "verified_at": record.verified_at,
-            "supported_formats": SUPPORTED_DOCUMENT_FORMATS,
-            "can_retry": record.status != VerificationStatus.VERIFIED.value,
+            "reviewed_at": record.reviewed_at,
+            "can_retry": record.status in (
+                VerificationStatus.NOT_STARTED.value,
+                VerificationStatus.PENDING.value,
+                VerificationStatus.FAILED.value,
+                VerificationStatus.INCONCLUSIVE.value,
+                VerificationStatus.REVOKED.value,
+            ),
         }
+
+    async def admin_review(
+        self,
+        verification_id: uuid.UUID,
+        action: str,
+        reviewer: User,
+        notes: str | None = None,
+    ) -> IdentityVerification:
+        record = await self.repo.get(verification_id)
+        if not record:
+            raise NotFoundException("IdentityVerification", verification_id)
+
+        act = (action or "").strip().upper()
+        now = _utcnow()
+        clean_notes = (notes or "").strip() or None
+
+        if act == "APPROVE":
+            record.status = VerificationStatus.VERIFIED.value
+            record.verified_at = now
+            record.verification_outcome = "APPROVED_BY_ADMIN"
+            record.decision_reason = (
+                clean_notes
+                or "Your identity has been verified and approved by our team. You can now submit bookings."
+            )
+            await self._sync_user_status(record.user_id, VerificationStatus.VERIFIED)
+        elif act == "REJECT":
+            record.status = VerificationStatus.FAILED.value
+            record.verified_at = None
+            record.verification_outcome = "REJECTED_BY_ADMIN"
+            record.decision_reason = (
+                clean_notes
+                or "Your submission could not be approved. Please re-upload clear NID front/back photos and complete face capture."
+            )
+            await self._sync_user_status(record.user_id, VerificationStatus.FAILED)
+        elif act == "REQUEST_RETRY":
+            record.status = VerificationStatus.PENDING.value
+            record.verified_at = None
+            record.verification_outcome = "RETRY_REQUESTED"
+            record.document_screened = False
+            record.nid_front_image_data = None
+            record.nid_back_image_data = None
+            record.selfie_frames_data = None
+            record.decision_reason = (
+                clean_notes
+                or "An admin requested a new verification capture. Please re-upload your NID front & back and live face sequence."
+            )
+            await self._sync_user_status(record.user_id, VerificationStatus.PENDING)
+        elif act == "REVOKE":
+            record.status = VerificationStatus.REVOKED.value
+            record.verified_at = None
+            record.verification_outcome = "REVOKED_BY_ADMIN"
+            record.decision_reason = clean_notes or "Identity verification status has been revoked by an administrator."
+            await self._sync_user_status(record.user_id, VerificationStatus.REVOKED)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid review action. Allowed: APPROVE, REJECT, REQUEST_RETRY, REVOKE.",
+            )
+
+        record.reviewed_by = reviewer.id
+        record.reviewed_at = now
+        record.review_notes = clean_notes
+        await self.db.flush()
+
+        logger.info(
+            "admin_identity_review_completed",
+            verification_id=str(record.id),
+            action=act,
+            reviewer_id=str(reviewer.id),
+        )
+        return record

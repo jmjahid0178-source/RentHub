@@ -30,11 +30,19 @@ function EntryContent() {
           setVerifiedState(res);
           return;
         }
+        if (res.status === "MANUAL_REVIEW") {
+          router.replace("/verify-identity/result");
+          return;
+        }
         const qs = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : "";
-        if (res.consent_given) {
-          router.replace("/verify-identity/document");
-        } else {
+        if (!res.consent_given) {
           router.replace(`/verify-identity/consent${qs}`);
+        } else if (res.has_nid_front && res.has_nid_back && !res.extracted_info?.user_confirmed) {
+          router.replace("/verify-identity/review-info");
+        } else if (res.has_nid_front && res.has_nid_back && res.extracted_info?.user_confirmed) {
+          router.replace("/verify-identity/selfie");
+        } else {
+          router.replace("/verify-identity/document");
         }
       })
       .catch(() => {
