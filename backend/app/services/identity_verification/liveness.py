@@ -270,21 +270,21 @@ class ServerMultiFrameLivenessProvider(LivenessService):
         confidence = 0.0
 
         if challenge_type in (ChallengeType.TURN_LEFT.value, ChallengeType.TURN_RIGHT.value):
-            # Significant horizontal head yaw excursion across frames
-            challenge_passed = yaw_span >= 0.09
+            # Horizontal head yaw excursion across frames
+            challenge_passed = yaw_span >= 0.065
             if challenge_passed:
-                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (yaw_span / 0.22) * 0.40))
+                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (yaw_span / 0.20) * 0.40))
         elif challenge_type == ChallengeType.LOOK_UP.value:
-            # Upward pitch reduces vertical nose-to-eye offset across frames
-            upward_shift = pitches[0] - min(pitches)
-            challenge_passed = pitch_span >= 0.06 and upward_shift >= 0.04
+            # Upward pitch reduces vertical nose-to-eye offset relative to baseline/end frames
+            upward_shift = max(pitches[0], pitches[-1]) - min(pitches)
+            challenge_passed = pitch_span >= 0.045 and upward_shift >= 0.03
             if challenge_passed:
-                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (pitch_span / 0.16) * 0.40))
+                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (pitch_span / 0.14) * 0.40))
         elif challenge_type == ChallengeType.BLINK.value:
             # Eye contrast fluctuation + subtle face ROI motion across frames
-            challenge_passed = eye_span >= 0.045 and max_roi_delta >= 0.012
+            challenge_passed = eye_span >= 0.024 and max_roi_delta >= 0.010
             if challenge_passed:
-                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (eye_span / 0.12) * 0.35))
+                confidence = min(0.95, max(settings.IDENTITY_LIVENESS_MIN_SCORE, 0.55 + (eye_span / 0.09) * 0.35))
         else:
             return LivenessResult(
                 passed=False,
