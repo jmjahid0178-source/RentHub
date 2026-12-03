@@ -69,6 +69,22 @@ interface Detail {
   nid_front_image: string | null;
   nid_back_image: string | null;
   face_capture_frames: FaceFrame[];
+  has_selfie_video?: boolean;
+  selfie_video_mime?: string | null;
+  selfie_challenge?: {
+    nonce?: string;
+    turn_direction?: string;
+    actions?: string[];
+    issued_at?: string;
+    completed_at?: string;
+    steps?: { code: string; instruction: string; min_duration_ms?: number }[];
+    evaluation?: {
+      duration_ms?: number;
+      blink_at_ms?: number;
+      turn_at_ms?: number;
+      frames_tracked?: number;
+    };
+  };
   verification_outcome: string | null;
   decision_reason: string | null;
   verification_method: string | null;
@@ -87,6 +103,7 @@ export default function AdminVerificationDetailPage() {
   const id = params?.id as string;
 
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [selfieVideoUrl, setSelfieVideoUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [notes, setNotes] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
@@ -94,13 +111,37 @@ export default function AdminVerificationDetailPage() {
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    let objUrl: string | null = null;
+
     adminIdentityApi
       .getById(id)
-      .then((d) => {
+      .then(async (d) => {
+        if (!active) return;
         setDetail(d);
         if (d?.review_notes) setNotes(d.review_notes);
+        if (d?.has_selfie_video) {
+          try {
+            const rawBlob = await adminIdentityApi.getSelfieVideoBlob(id);
+            if (!active) return;
+            const typed = new Blob([rawBlob], {
+              type: d.selfie_video_mime || rawBlob.type || "video/mp4",
+            });
+            objUrl = URL.createObjectURL(typed);
+            setSelfieVideoUrl(objUrl);
+          } catch {
+            // video load optional fallback to keyframes
+          }
+        }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
   }, [id]);
 
   const handleAction = async (action: string) => {
@@ -340,17 +381,89 @@ export default function AdminVerificationDetailPage() {
         </div>
       </div>
 
-      {/* Captured Guided Face Video Frames */}
+      {/* Live Selfie Video Beside NID Portrait + Challenge Timestamps */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col gap-4">
         <div className="flex items-center gap-2">
           <Camera className="w-4 h-4 text-indigo-600" />
           <h2 className="font-bold text-slate-900 text-sm">
-            Live Guided Face Captures ({detail.face_capture_frames?.length ?? 0})
+            Live Selfie Verification Video &amp; NID Comparison
           </h2>
         </div>
 
-        {detail.face_capture_frames && detail.face_capture_frames.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col">
+            <div className="px-4 py-2 bg-white border-b border-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between">
+              <span>Live Selfie Challenge Video</span>
+              {detail.selfie_challenge?.evaluation?.duration_ms ? (
+                <span className="text-[11px] text-slate-400 font-mono">
+                  {(detail.selfie_challenge.evaluation.duration_ms / 1000).toFixed(1)}s
+                </span>
+              ) : null}
+            </div>
+            {selfieVideoUrl ? (
+              <video
+                src={selfieVideoUrl}
+                controls
+                playsInline
+                className="w-full max-h-80 bg-black object-contain"
+              />
+            ) : (
+              <div className="py-16 text-center text-xs text-slate-400">
+                {detail.has_selfie_video ? "Loading selfie video…" : "No selfie video uploaded."}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col">
+            <div className="px-4 py-2 bg-white border-b border-slate-100 text-xs font-semibold text-slate-700">
+              NID Front Portrait Reference
+            </div>
+            {detail.nid_front_image ? (
+              <img
+                src={detail.nid_front_image}
+                alt="NID Portrait Comparison"
+                className="w-full max-h-80 object-contain bg-slate-900/5"
+              />
+            ) : (
+              <div className="py-16 text-center text-xs text-slate-400">No NID front image</div>
+            )}
+          </div>
+        </div>
+
+        {detail.selfie_challenge?.steps && detail.selfie_challenge.steps.length > 0 && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-700 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-3 font-semibold text-slate-800">
+              <span>
+                Prompts Issued:{" "}
+                {(detail.selfie_challenge.actions ?? []).join(" → ") || "LOOK_STRAIGHT"}
+              </span>
+              {detail.selfie_challenge.evaluation?.blink_at_ms !== undefined && (
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[11px]">
+                  Blink @ {(detail.selfie_challenge.evaluation.blink_at_ms / 1000).toFixed(2)}s
+                </span>
+              )}
+              {detail.selfie_challenge.evaluation?.turn_at_ms !== undefined && (
+                <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[11px]">
+                  Turn {detail.selfie_challenge.turn_direction} @{" "}
+                  {(detail.selfie_challenge.evaluation.turn_at_ms / 1000).toFixed(2)}s
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Issued:{" "}
+              {detail.selfie_challenge.issued_at
+                ? new Date(detail.selfie_challenge.issued_at).toLocaleString()
+                : "—"}{" "}
+              · Completed:{" "}
+              {detail.selfie_challenge.completed_at
+                ? new Date(detail.selfie_challenge.completed_at).toLocaleString()
+                : "—"}
+            </div>
+          </div>
+        )}
+
+        {detail.face_capture_frames && detail.face_capture_frames.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-1">
             {detail.face_capture_frames.map((frame, idx) => (
               <div
                 key={`${frame.label}-${idx}`}
@@ -366,10 +479,6 @@ export default function AdminVerificationDetailPage() {
                 </div>
               </div>
             ))}
-          </div>
-        ) : (
-          <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
-            No live face capture frames submitted yet.
           </div>
         )}
       </div>

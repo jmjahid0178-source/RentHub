@@ -82,9 +82,20 @@ class InfoConfirmResponse(BaseModel):
     message: str
 
 
+class SelfieChallengeResponse(BaseModel):
+    nonce: str
+    draft_id: str | None = None
+    turn_direction: str
+    actions: list[str]
+    steps: list[dict[str, Any]]
+    issued_at: str
+    expires_at: str
+
+
 class SelfieFramesResponse(BaseModel):
     status: str
-    frames_saved: int
+    frames_saved: int = 0
+    has_selfie_video: bool = True
     verification_outcome: str | None = None
     verification_version: str | None = None
     message: str
@@ -106,6 +117,7 @@ class VerificationStatusResponse(BaseModel):
     has_nid_front: bool = False
     has_nid_back: bool = False
     face_frames_count: int = 0
+    has_selfie_video: bool = False
     id_photo_matched: bool = False
     verification_outcome: str | None = None
     decision_reason: str | None = None
@@ -222,29 +234,35 @@ async def confirm_nid_info(
     return result
 
 
-@router.post("/selfie", response_model=SelfieFramesResponse)
-async def upload_face_sequence(
-    frames: list[UploadFile] = File(...),
-    labels: str = Form("[]"),
+@router.post("/selfie/challenge", response_model=SelfieChallengeResponse)
+async def create_selfie_challenge(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Step 4: Store guided multi-expression camera captures and submit for admin approval."""
-    try:
-        parsed_labels = json.loads(labels)
-        if not isinstance(parsed_labels, list):
-            parsed_labels = []
-    except Exception:
-        parsed_labels = []
-
-    frame_pairs: list[tuple[str, bytes]] = []
-    for idx, upload in enumerate(frames):
-        raw = await upload.read()
-        lbl = str(parsed_labels[idx]) if idx < len(parsed_labels) else f"Frame {idx + 1}"
-        frame_pairs.append((lbl, raw))
-
+    """Issue a fresh, expiring randomized blink + head-turn challenge for the user's selfie video."""
     service = IdentityVerificationService(db)
-    result = await service.process_face_video_frames(current_user, frame_pairs)
+    result = await service.issue_selfie_challenge(current_user)
+    await db.commit()
+    return result
+
+
+@router.post("/selfie", response_model=SelfieFramesResponse)
+async def upload_selfie_video(
+    video: UploadFile = File(...),
+    challenge_nonce: str = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 4: Evaluate continuous selfie video on server landmarks and submit for admin approval."""
+    video_bytes = await video.read()
+    service = IdentityVerificationService(db)
+    result = await service.process_selfie_video(
+        current_user,
+        video_bytes=video_bytes,
+        content_type=video.content_type or "",
+        filename=video.filename,
+        challenge_nonce=challenge_nonce,
+    )
     await db.commit()
     return result
 

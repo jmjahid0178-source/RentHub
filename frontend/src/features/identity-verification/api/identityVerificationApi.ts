@@ -21,6 +21,7 @@ export interface VerificationStatus {
   has_nid_front: boolean;
   has_nid_back: boolean;
   face_frames_count: number;
+  has_selfie_video?: boolean;
   id_photo_matched: boolean;
   verification_outcome: string | null;
   decision_reason: string | null;
@@ -73,9 +74,26 @@ export interface InfoConfirmResult {
   message: string;
 }
 
+export interface SelfieChallengeStep {
+  code: string;
+  instruction: string;
+  min_duration_ms: number;
+}
+
+export interface SelfieChallenge {
+  nonce: string;
+  draft_id: string | null;
+  turn_direction: "LEFT" | "RIGHT";
+  actions: string[];
+  steps: SelfieChallengeStep[];
+  issued_at: string;
+  expires_at: string;
+}
+
 export interface SelfieFramesResult {
   status: string;
   frames_saved: number;
+  has_selfie_video?: boolean;
   verification_outcome: string | null;
   verification_version: string | null;
   message: string;
@@ -166,16 +184,22 @@ export const identityVerificationApi = {
     return res.data;
   },
 
-  /** Step 4: Submit guided multi-prompt face capture frames for manual admin review */
-  uploadFaceSequence: async (
-    frames: Blob[],
-    labels: string[]
+  /** Step 4a: Request a fresh, expiring randomized blink+turn challenge */
+  getSelfieChallenge: async (): Promise<SelfieChallenge> => {
+    const res = await apiClient.post(`${BASE}/selfie/challenge`);
+    return res.data;
+  },
+
+  /** Step 4b: Submit continuous video clip & challenge nonce for server landmark evaluation */
+  uploadSelfieVideo: async (
+    videoBlob: Blob,
+    challengeNonce: string
   ): Promise<SelfieFramesResult> => {
     const formData = new FormData();
-    frames.forEach((blob, idx) => {
-      formData.append("frames", blob, `face_${idx}.jpg`);
-    });
-    formData.append("labels", JSON.stringify(labels));
+    const mime = (videoBlob.type || "").toLowerCase();
+    const ext = mime.includes("webm") ? "webm" : mime.includes("quicktime") ? "mov" : "mp4";
+    formData.append("video", videoBlob, `selfie_challenge.${ext}`);
+    formData.append("challenge_nonce", challengeNonce);
     const res = await apiClient.post(`${BASE}/selfie`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 120_000,
@@ -197,6 +221,13 @@ export const adminIdentityApi = {
   getById: async (id: string) => {
     const res = await apiClient.get(`/admin/identity-verifications/${id}`);
     return res.data;
+  },
+
+  getSelfieVideoBlob: async (id: string): Promise<Blob> => {
+    const res = await apiClient.get(`/admin/identity-verifications/${id}/selfie-video`, {
+      responseType: "blob",
+    });
+    return res.data as Blob;
   },
 
   review: async (id: string, action: string, notes?: string) => {

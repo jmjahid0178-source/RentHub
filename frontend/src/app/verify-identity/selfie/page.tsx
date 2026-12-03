@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -9,94 +9,58 @@ import {
   RefreshCw,
   ShieldCheck,
   Video,
-  CheckCircle2,
+  Square,
 } from "lucide-react";
 import {
   identityVerificationApi,
   extractVerificationError,
+  SelfieChallenge,
 } from "@/features/identity-verification/api/identityVerificationApi";
-
-const GUIDED_STEPS = [
-  { label: "Look Straight", instruction: "Look straight into the camera" },
-  { label: "Turn Right", instruction: "Turn your head slightly to the RIGHT" },
-  { label: "Turn Left", instruction: "Turn your head slightly to the LEFT" },
-  { label: "Blink Eyes", instruction: "Blink your eyes once or twice" },
-  { label: "Smile", instruction: "Give a clear smile looking straight ahead" },
-];
-
-interface CapturedShot {
-  label: string;
-  blob: Blob;
-  previewUrl: string;
-}
-
-function captureCanvasBlob(
-  video: HTMLVideoElement,
-  canvas: HTMLCanvasElement
-): Promise<Blob | null> {
-  return new Promise((resolve) => {
-    const rawW = video.videoWidth || 640;
-    const rawH = video.videoHeight || 480;
-    const scale = rawW > 640 ? 640 / rawW : 1;
-    const width = Math.max(320, Math.round(rawW * scale));
-    const height = Math.max(240, Math.round(rawH * scale));
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      resolve(null);
-      return;
-    }
-    ctx.drawImage(video, 0, 0, width, height);
-    canvas.toBlob((blob) => resolve(blob), "image/jpeg", 0.86);
-  });
-}
+import {
+  useCamera,
+  RecordedVideoClip,
+} from "@/features/identity-verification/hooks/useCamera";
+import { useFaceLandmarks } from "@/features/identity-verification/hooks/useFaceLandmarks";
 
 export default function VerifyIdentitySelfiePage() {
   const router = useRouter();
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const {
+    videoRef,
+    isReady: cameraReady,
+    isRecording,
+    error: cameraError,
+    setError: setCameraError,
+    startCamera,
+    stopCamera,
+    startRecording,
+    stopRecording,
+  } = useCamera({ facingMode: "user" });
 
   const [checkingPrereq, setCheckingPrereq] = useState(true);
-  const [cameraReady, setCameraReady] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [challenge, setChallenge] = useState<SelfieChallenge | null>(null);
   const [activeStepIdx, setActiveStepIdx] = useState<number>(-1);
-  const [shots, setShots] = useState<CapturedShot[]>([]);
+  const [recordedClip, setRecordedClip] = useState<RecordedVideoClip | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const abortFlowRef = useRef(false);
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    setCameraReady(false);
-  };
+  const steps = challenge?.steps ?? [];
+  const currentStep =
+    activeStepIdx >= 0 && activeStepIdx < steps.length
+      ? steps[activeStepIdx]
+      : steps[0] ?? { code: "LOOK_STRAIGHT", instruction: "Look straight at the camera.", min_duration_ms: 1800 };
 
-  const startCamera = async () => {
-    setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setCameraReady(true);
-    } catch {
-      setError(
-        "Unable to access your camera. Please allow camera permission in your browser settings and try again."
-      );
-    }
-  };
+  const { guidance, startGuidance, stopGuidance } = useFaceLandmarks(
+    videoRef,
+    isRecording ? currentStep.code : cameraReady ? "LOOK_STRAIGHT" : null
+  );
+
+  const loadFreshChallenge = useCallback(async () => {
+    const ch = await identityVerificationApi.getSelfieChallenge();
+    setChallenge(ch);
+    return ch;
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -119,147 +83,202 @@ export default function VerifyIdentitySelfiePage() {
           return;
         }
 
-        setCheckingPrereq(false);
-        await startCamera();
-      } catch {
+        await loadFreshChallenge();
         if (!active) return;
         setCheckingPrereq(false);
-        await startCamera();
+        const started = await startCamera();
+        if (active && started) {
+          startGuidance();
+        }
+      } catch (err) {
+        if (!active) return;
+        setCheckingPrereq(false);
+        setSubmitError(
+          extractVerificationError(err, "Unable to initialize selfie challenge. Please try again.")
+        );
       }
     }
 
     init();
     return () => {
       active = false;
+      abortFlowRef.current = true;
+      stopGuidance();
       stopCamera();
     };
-  }, [router]);
+  }, [router, loadFreshChallenge, startCamera, stopCamera, startGuidance, stopGuidance]);
 
-  const handleStartGuidedCapture = async () => {
-    if (!videoRef.current || !canvasRef.current || recording) return;
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
-    setError(null);
-    setShots([]);
-    setRecording(true);
+  const handleStartGuidedVideo = async () => {
+    if (!cameraReady || isRecording) return;
 
-    const captured: CapturedShot[] = [];
+    setSubmitError(null);
+    setCameraError(null);
+    abortFlowRef.current = false;
+
+    // Ensure challenge has not expired before starting recording
+    let activeChallenge = challenge;
+    if (
+      !activeChallenge ||
+      new Date(activeChallenge.expires_at).getTime() - Date.now() < 20_000
+    ) {
+      try {
+        activeChallenge = await loadFreshChallenge();
+      } catch (err) {
+        setSubmitError(extractVerificationError(err, "Could not obtain verification challenge."));
+        return;
+      }
+    }
+
+    const challengeSteps = activeChallenge.steps;
+    const ok = startRecording();
+    if (!ok) return;
+
     try {
-      for (let i = 0; i < GUIDED_STEPS.length; i += 1) {
-        setActiveStepIdx(i);
-        // Pause briefly (~600ms) on each prompt so user can perform the cue before capture
-        await new Promise((r) => setTimeout(r, 620));
-        if (!videoRef.current || !canvasRef.current) break;
-        const blob = await captureCanvasBlob(videoRef.current, canvasRef.current);
-        if (blob) {
-          captured.push({
-            label: GUIDED_STEPS[i].label,
-            blob,
-            previewUrl: URL.createObjectURL(blob),
-          });
-        }
+      for (let idx = 0; idx < challengeSteps.length; idx += 1) {
+        if (abortFlowRef.current) break;
+        setActiveStepIdx(idx);
+        const waitMs = Math.max(1800, challengeSteps[idx]?.min_duration_ms || 3500);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
 
-      if (captured.length < 3) {
-        setError("Could not capture enough frames. Please try recording again.");
-      } else {
-        setShots(captured);
-        stopCamera();
-      }
-    } finally {
-      setRecording(false);
+      if (abortFlowRef.current) return;
+
+      const clip = await stopRecording();
       setActiveStepIdx(-1);
+
+      if (!clip || clip.blob.size < 1024) {
+        setSubmitError("Video recording was too short or empty. Please try recording again.");
+        return;
+      }
+
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      const url = URL.createObjectURL(clip.blob);
+      setRecordedClip(clip);
+      setPreviewUrl(url);
+      stopGuidance();
+      stopCamera();
+    } catch {
+      setActiveStepIdx(-1);
+      await stopRecording();
+      setSubmitError("Recording interrupted. Please try again.");
     }
   };
 
-  const handleRetake = async () => {
-    shots.forEach((s) => URL.revokeObjectURL(s.previewUrl));
-    setShots([]);
-    setError(null);
-    await startCamera();
+  const handleStopEarly = async () => {
+    if (!isRecording) return;
+    abortFlowRef.current = true;
+    setActiveStepIdx(-1);
+    const clip = await stopRecording();
+    if (!clip || clip.blob.size < 1024) {
+      setSubmitError("Video recording was too short. Please complete the prompts and try again.");
+      return;
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setRecordedClip(clip);
+    setPreviewUrl(URL.createObjectURL(clip.blob));
+    stopGuidance();
+    stopCamera();
   };
 
-  const handleSubmitForReview = async () => {
-    if (shots.length < 2 || submitting) return;
+  const handleRetake = async () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    setRecordedClip(null);
+    setSubmitError(null);
+    setCameraError(null);
+    setActiveStepIdx(-1);
+    try {
+      await loadFreshChallenge();
+    } catch {
+      // keep error check for submit/record
+    }
+    const ok = await startCamera();
+    if (ok) startGuidance();
+  };
+
+  const handleSubmitVideo = async () => {
+    if (!recordedClip || !challenge?.nonce || submitting) return;
     setSubmitting(true);
-    setError(null);
+    setSubmitError(null);
 
     try {
-      await identityVerificationApi.uploadFaceSequence(
-        shots.map((s) => s.blob),
-        shots.map((s) => s.label)
-      );
+      await identityVerificationApi.uploadSelfieVideo(recordedClip.blob, challenge.nonce);
       router.push("/verify-identity/result");
     } catch (err: unknown) {
-      setError(
-        extractVerificationError(
-          err,
-          "Failed to submit your face captures. Please try again."
-        )
+      const msg = extractVerificationError(
+        err,
+        "Could not verify your selfie video. Please retake and follow each instruction clearly."
       );
+      setSubmitError(msg);
       setSubmitting(false);
     }
   };
 
   if (checkingPrereq) {
     return (
-      <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3 max-w-3xl mx-auto">
         <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-        <p className="text-sm text-slate-600">Checking NID submission status...</p>
+        <p className="text-sm text-slate-600">Preparing live video verification…</p>
       </div>
     );
   }
 
-  const currentPrompt =
-    activeStepIdx >= 0 && activeStepIdx < GUIDED_STEPS.length
-      ? GUIDED_STEPS[activeStepIdx]
-      : null;
+  const combinedError = submitError || cameraError;
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col gap-5">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col gap-5 max-w-3xl mx-auto">
       <div className="flex items-start gap-3">
         <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
           <Camera className="w-6 h-6" />
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 4 of 4 — Guided Face Video Capture
+            Step 4 of 4 — Live Selfie Video Verification
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-            Record 3-Second Guided Face Check
+            Record a Short Live Video
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Follow each short prompt (look straight, turn right, turn left, blink, and smile). We will capture each pose for manual verification by our admin team.
+            Look straight at the camera to begin, then follow one prompt at a time in one continuous clip (no audio recorded).
           </p>
         </div>
       </div>
 
-      {/* Prompt checklist pills */}
-      <div className="flex flex-wrap gap-2">
-        {GUIDED_STEPS.map((step, idx) => {
-          const isCurrent = activeStepIdx === idx;
-          const isDone = (recording && activeStepIdx > idx) || shots.length > idx;
-          return (
-            <span
-              key={step.label}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-                isCurrent
-                  ? "bg-indigo-600 text-white border-indigo-600 animate-pulse"
-                  : isDone
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : "bg-slate-50 text-slate-600 border-slate-200"
-              }`}
-            >
-              {isDone && !isCurrent && <CheckCircle2 className="w-3.5 h-3.5" />}
-              <span>
-                {idx + 1}. {step.label}
-              </span>
-            </span>
-          );
-        })}
-      </div>
-
-      {shots.length === 0 ? (
+      {!previewUrl ? (
         <>
+          {/* Single active instruction banner above/over camera */}
+          <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-4 py-3 flex items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 block">
+                {isRecording && activeStepIdx >= 0
+                  ? `Prompt ${activeStepIdx + 1} of ${steps.length}`
+                  : "Before you start"}
+              </span>
+              <p className="text-sm font-bold text-indigo-950">
+                {isRecording && activeStepIdx >= 0
+                  ? currentStep.instruction
+                  : "Look straight at the camera."}
+              </p>
+            </div>
+            {cameraReady && guidance.hint && (
+              <span
+                className={`text-xs font-semibold px-2.5 py-1 rounded-full border flex-shrink-0 ${
+                  guidance.faceDetected
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+              >
+                {guidance.hint}
+              </span>
+            )}
+          </div>
+
           <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-[4/3] flex items-center justify-center">
             <video
               ref={videoRef}
@@ -268,85 +287,98 @@ export default function VerifyIdentitySelfiePage() {
               muted
               className="w-full h-full object-cover scale-x-[-1]"
             />
-            <canvas ref={canvasRef} className="hidden" />
 
-            {recording && currentPrompt && (
-              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 bg-slate-950/80 text-white px-4 py-2.5 rounded-xl backdrop-blur">
+            {/* Subtle face guide oval */}
+            {cameraReady && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div
+                  className={`w-48 h-64 sm:w-56 sm:h-72 rounded-full border-2 border-dashed transition-colors ${
+                    guidance.faceDetected ? "border-emerald-400/80" : "border-white/50"
+                  }`}
+                />
+              </div>
+            )}
+
+            {isRecording && (
+              <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 bg-slate-950/85 text-white px-4 py-2.5 rounded-xl backdrop-blur">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-red-400">
                   <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
                   REC
                 </span>
                 <span className="text-sm font-semibold text-center flex-1">
-                  {currentPrompt.instruction}
+                  {currentStep.instruction}
                 </span>
                 <span className="text-xs text-slate-300 font-mono">
-                  {activeStepIdx + 1}/{GUIDED_STEPS.length}
+                  {Math.max(1, activeStepIdx + 1)}/{Math.max(1, steps.length)}
                 </span>
               </div>
             )}
 
-            {!cameraReady && !error && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-white/80 gap-2 bg-slate-900/70">
+            {!cameraReady && !combinedError && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-white/80 gap-2 bg-slate-900/75">
                 <Loader2 className="w-6 h-6 animate-spin" />
-                <span className="text-xs">Starting camera...</span>
+                <span className="text-xs">Starting front camera…</span>
               </div>
             )}
           </div>
 
-          {error && (
+          {combinedError && (
             <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span>{combinedError}</span>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleStartGuidedCapture}
-            disabled={!cameraReady || recording}
-            className="w-full py-3.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-          >
-            {recording ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Recording guided poses ({activeStepIdx + 1}/{GUIDED_STEPS.length})...</span>
-              </>
-            ) : (
-              <>
+          <div className="flex flex-wrap items-center gap-3">
+            {!isRecording ? (
+              <button
+                type="button"
+                onClick={handleStartGuidedVideo}
+                disabled={!cameraReady || !challenge}
+                className="w-full py-3.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
                 <Video className="w-4 h-4" />
-                <span>Start 3-Second Guided Capture</span>
-              </>
+                <span>Start Live Video Verification</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStopEarly}
+                disabled={activeStepIdx < steps.length - 1}
+                className="w-full py-3.5 px-5 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                <Square className="w-4 h-4" />
+                <span>
+                  {activeStepIdx < steps.length - 1
+                    ? `Follow prompt (${activeStepIdx + 1}/${steps.length})…`
+                    : "Finish & Preview Recording"}
+                </span>
+              </button>
             )}
-          </button>
+          </div>
         </>
       ) : (
         <>
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs text-emerald-900">
-            <strong>All {shots.length} expression photos captured.</strong> Check that your face is clear and well-lit before submitting to our admin team.
+            <strong>Video recorded.</strong> Preview your clip below to make sure your face, blink, and head turn are clear, or retake before submitting.
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {shots.map((shot) => (
-              <div
-                key={shot.label}
-                className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col"
-              >
-                <img
-                  src={shot.previewUrl}
-                  alt={shot.label}
-                  className="w-full aspect-square object-cover scale-x-[-1]"
-                />
-                <span className="text-[11px] font-semibold text-slate-700 px-2 py-1.5 text-center truncate bg-white border-t border-slate-100">
-                  {shot.label}
-                </span>
-              </div>
-            ))}
+          <div className="rounded-2xl overflow-hidden bg-slate-950 aspect-[4/3] flex items-center justify-center border border-slate-200">
+            <video
+              src={previewUrl}
+              controls
+              playsInline
+              autoPlay
+              loop
+              muted
+              className="w-full h-full object-contain scale-x-[-1]"
+            />
           </div>
 
-          {error && (
+          {combinedError && (
             <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span>{combinedError}</span>
             </div>
           )}
 
@@ -363,19 +395,19 @@ export default function VerifyIdentitySelfiePage() {
 
             <button
               type="button"
-              onClick={handleSubmitForReview}
+              onClick={handleSubmitVideo}
               disabled={submitting}
               className="flex-1 py-3 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Submitting to admin review...</span>
+                  <span>Verifying &amp; submitting video…</span>
                 </>
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Submit for Verification Review</span>
+                  <span>Submit Video for Review</span>
                 </>
               )}
             </button>

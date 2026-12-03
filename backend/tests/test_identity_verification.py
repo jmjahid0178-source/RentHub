@@ -129,19 +129,122 @@ def encode_heic(jpeg_bytes: bytes, *, rotate_cw_deg: int = 0) -> bytes:
         return heic_buf.getvalue()
 
 
-def build_face_frames(count: int = 5) -> list[bytes]:
-    if FACE_A_PATH.exists():
-        base = Image.open(FACE_A_PATH).convert("RGB").resize((420, 420))
+def build_selfie_challenge_video(
+    *,
+    mode: str = "valid",
+    turn_direction: str = "LEFT",
+    actions: list[str] | None = None,
+) -> bytes:
+    """
+    Build a continuous MP4 video clip using synthetic_face_a.jpg + YuNet landmarks.
+    Modes: valid, static, sideways_translate, blink_only, wrong_turn, wrong_order.
+    """
+    import math
+    import tempfile
+
+    from app.services.identity_verification.face_detection import get_face_detection_service
+
+    det = get_face_detection_service()
+    raw_face = cv2.imread(str(FACE_A_PATH))
+    assert raw_face is not None
+    # Embed portrait into a slightly wider 520x420 studio frame so sideways translations keep face inside view
+    canvas_w, canvas_h = 520, 420
+    face_box = cv2.resize(raw_face, (420, 420))
+    base = np.full((canvas_h, canvas_w, 3), 232, dtype=np.uint8)
+    base[0:420, 50:470] = face_box
+
+    res0 = det.detect_bgr_sync(base)
+    assert res0.faces_found == 1
+    loc0 = res0.face_locations[0]
+    re0, le0, _, _, _ = loc0.landmarks_5pt
+    iod0 = math.hypot(le0[0] - re0[0], le0[1] - re0[1])
+
+    def render_blink(bgr: np.ndarray) -> np.ndarray:
+        out = bgr.copy()
+        for ex, ey in (re0, le0):
+            cx, cy = int(ex), int(ey)
+            hw, hh = max(6, int(iod0 * 0.20)), max(4, int(iod0 * 0.11))
+            skin = np.median(out[max(0, cy - hh - 6) : max(1, cy - hh), max(0, cx - hw) : cx + hw], axis=(0, 1))
+            cv2.rectangle(out, (cx - hw, cy - hh), (cx + hw, cy + hh), skin.tolist(), -1)
+            cv2.line(out, (cx - int(hw * 0.7), cy), (cx + int(hw * 0.7), cy), (skin * 0.72).tolist(), 2)
+            y1, y2 = max(0, cy - hh - 2), min(canvas_h, cy + hh + 2)
+            x1, x2 = max(0, cx - hw - 2), min(canvas_w, cx + hw + 2)
+            out[y1:y2, x1:x2] = cv2.GaussianBlur(out[y1:y2, x1:x2], (5, 5), 0)
+        return out
+
+    def render_yaw(bgr: np.ndarray, shift_px: float) -> np.ndarray:
+        if abs(shift_px) < 0.5:
+            return bgr.copy()
+        mx, my = np.meshgrid(np.arange(canvas_w, dtype=np.float32), np.arange(canvas_h, dtype=np.float32))
+        fcx, fcy = (loc0.left + loc0.right) / 2.0, (loc0.top + loc0.bottom) / 2.0
+        rx, ry = loc0.width * 0.42, loc0.height * 0.45
+        weight = np.exp(-1.8 * (((mx - fcx) / max(rx, 1.0)) ** 2 + ((my - fcy) / max(ry, 1.0)) ** 2))
+        mx = np.clip(mx - shift_px * weight, 0, canvas_w - 1).astype(np.float32)
+        return cv2.remap(bgr, mx, my, cv2.INTER_LINEAR)
+
+    def render_translate(dx_px: int) -> np.ndarray:
+        out = np.full((canvas_h, canvas_w, 3), 232, dtype=np.uint8)
+        small = cv2.resize(raw_face, (340, 340))
+        x0 = max(0, min(canvas_w - 340, 90 + dx_px))
+        out[40:380, x0 : x0 + 340] = small
+        return out
+
+    def blink_seq() -> list[np.ndarray]:
+        closed = render_blink(base)
+        return [base.copy(), base.copy(), closed, closed, closed, base.copy(), base.copy()]
+
+    def turn_seq(dir_name: str) -> list[np.ndarray]:
+        peak = +19.0 if dir_name == "LEFT" else -19.0
+        return [
+            base.copy(),
+            render_yaw(base, peak * 0.55),
+            render_yaw(base, peak),
+            render_yaw(base, peak),
+            render_yaw(base, peak * 0.55),
+            base.copy(),
+        ]
+
+    seq: list[np.ndarray] = []
+    act_list = actions or ["BLINK", f"TURN_{turn_direction}"]
+    opp_dir = "RIGHT" if turn_direction == "LEFT" else "LEFT"
+
+    if mode == "static":
+        seq = [base.copy() for _ in range(18)]
+    elif mode == "sideways_translate":
+        offsets = [0, 0, -35, -60, -35, 0, 35, 60, 35, 0, 0, 0, -25, 0]
+        seq = [render_translate(dx) for dx in offsets]
+    elif mode == "blink_only":
+        seq = [base.copy() for _ in range(4)] + blink_seq() + [base.copy() for _ in range(5)]
+    elif mode == "wrong_turn":
+        seq = [base.copy(), base.copy()]
+        for act in act_list:
+            seq.extend(blink_seq() if act == "BLINK" else turn_seq(opp_dir))
+        seq.extend([base.copy(), base.copy()])
+    elif mode == "wrong_order":
+        seq = [base.copy(), base.copy()]
+        for act in reversed(act_list):
+            if act == "BLINK":
+                seq.extend(blink_seq())
+            else:
+                seq.extend(turn_seq(turn_direction))
+        seq.extend([base.copy(), base.copy()])
     else:
-        base = Image.new("RGB", (420, 420), (210, 200, 195))
-    frames: list[bytes] = []
-    for idx in range(count):
-        shifted = Image.new("RGB", (420, 420), (225, 225, 230))
-        shifted.paste(base.crop((0, 0, 400, 400)), ((idx * 3) % 20, (idx * 2) % 20))
-        buf = io.BytesIO()
-        shifted.save(buf, format="JPEG", quality=85)
-        frames.append(buf.getvalue())
-    return frames
+        # "valid": straight baseline -> actions in exact issued order -> final center
+        seq = [base.copy(), base.copy(), base.copy()]
+        for act in act_list:
+            if act == "BLINK":
+                seq.extend(blink_seq())
+            else:
+                seq.extend(turn_seq(turn_direction))
+        seq.extend([base.copy(), base.copy()])
+
+    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=True) as tf:
+        vw = cv2.VideoWriter(tf.name, cv2.VideoWriter_fourcc(*"mp4v"), 12.0, (canvas_w, canvas_h))
+        assert vw.isOpened()
+        for frame in seq:
+            vw.write(frame)
+        vw.release()
+        return Path(tf.name).read_bytes()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -391,19 +494,30 @@ async def test_e2e_real_ocr_bangla_english_autofill_and_manual_review(api_env):
     assert review_res.status_code == 200
     assert review_res.json()["status"] == "INFO_CONFIRMED"
 
-    # Step 4: Guided multi-pose face capture -> MANUAL_REVIEW + required confirmation message
-    face_frames = build_face_frames(5)
-    labels = ["LOOK_STRAIGHT", "TURN_LEFT", "TURN_RIGHT", "BLINK_EYES", "SMILE"]
+    # Step 4: Issue randomized expiring video challenge & submit continuous selfie video
+    ch_res = await client.post("/api/v1/identity-verification/selfie/challenge", headers=headers)
+    assert ch_res.status_code == 200, ch_res.text
+    challenge = ch_res.json()
+    assert challenge["turn_direction"] in ("LEFT", "RIGHT")
+    assert set(challenge["actions"]) == {"BLINK", f"TURN_{challenge['turn_direction']}"}
+    assert challenge["steps"][0]["instruction"] == "Look straight at the camera."
+
+    valid_video_bytes = build_selfie_challenge_video(
+        mode="valid",
+        turn_direction=challenge["turn_direction"],
+        actions=challenge["actions"],
+    )
     selfie_res = await client.post(
         "/api/v1/identity-verification/selfie",
-        files=[("frames", (f"face_{i}.jpg", b, "image/jpeg")) for i, b in enumerate(face_frames)],
-        data={"labels": json.dumps(labels)},
+        files={"video": ("selfie_challenge.mp4", valid_video_bytes, "video/mp4")},
+        data={"challenge_nonce": challenge["nonce"]},
         headers=headers,
     )
     assert selfie_res.status_code == 200, selfie_res.text
     selfie_data = selfie_res.json()
     assert selfie_data["status"] == "MANUAL_REVIEW"
-    assert selfie_data["frames_saved"] == 5
+    assert selfie_data["has_selfie_video"] is True
+    assert selfie_data["frames_saved"] == 4
     assert selfie_data["message"] == (
         "Your documents have been submitted. A RentHub administrator will review them. "
         "You can check your verification status here."
@@ -421,8 +535,12 @@ async def test_e2e_real_ocr_bangla_english_autofill_and_manual_review(api_env):
     # Non-admin denied admin endpoints
     non_admin = await client.get("/api/v1/admin/identity-verifications", headers=headers)
     assert non_admin.status_code == 403
+    non_admin_vid = await client.get(
+        f"/api/v1/admin/identity-verifications/{product.id}/selfie-video", headers=headers
+    )
+    assert non_admin_vid.status_code == 403
 
-    # Admin inspects original OCR info + user corrections + images + face frames
+    # Admin inspects original OCR info + user corrections + images + video challenge playback
     list_res = await client.get("/api/v1/admin/identity-verifications?status=MANUAL_REVIEW", headers=admin_headers)
     assert list_res.status_code == 200
     verif_id = list_res.json()[0]["id"]
@@ -433,7 +551,24 @@ async def test_e2e_real_ocr_bangla_english_autofill_and_manual_review(api_env):
     assert detail["original_extracted_info"]["nid_number"] == "0123456789"
     assert "Corrected Apt 4B" in detail["extracted_info"]["address"]
     assert "Corrected Apt 4B" not in detail["original_extracted_info"]["address"]
-    assert len(detail["face_capture_frames"]) == 5
+    assert detail["has_selfie_video"] is True
+    assert detail["selfie_challenge"]["evaluation"]["blink_at_ms"] >= 0
+    assert detail["selfie_challenge"]["evaluation"]["turn_at_ms"] >= 0
+    assert len(detail["face_capture_frames"]) == 4
+
+    # Admin plays video stream (full 200 + Safari iOS Range 206 support)
+    vid_res = await client.get(
+        f"/api/v1/admin/identity-verifications/{verif_id}/selfie-video", headers=admin_headers
+    )
+    assert vid_res.status_code == 200
+    assert len(vid_res.content) == len(valid_video_bytes)
+
+    range_res = await client.get(
+        f"/api/v1/admin/identity-verifications/{verif_id}/selfie-video",
+        headers={**admin_headers, "Range": "bytes=0-255"},
+    )
+    assert range_res.status_code == 206
+    assert range_res.headers["content-range"].startswith("bytes 0-255/")
 
     # Admin APPROVE unlocks booking
     approve_res = await client.patch(
@@ -667,3 +802,166 @@ async def test_slow_ocr_over_120s_edit_preservation_and_restart_recovery(api_env
         await client.get(f"/api/v1/identity-verification/drafts/{draft_id}", headers=headers)
     ).json()
     assert recovered["back_ocr_status"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_selfie_video_liveness_rejections_and_nid_preservation(api_env):
+    """
+    Verify all incomplete/spoof video submissions are rejected with specific retry prompts,
+    never move to MANUAL_REVIEW, preserve NID uploads & confirmed OCR details, and pass on valid retry:
+    1. Static portrait
+    2. Flat portrait moved sideways
+    3. Blink without a head turn
+    4. Wrong turn direction
+    5. Wrong action order
+    6. Expired challenge
+    7. Valid turn-and-blink retry -> MANUAL_REVIEW
+    """
+    client: AsyncClient = api_env["client"]
+    headers = api_env["headers"]
+    db: AsyncSession = api_env["db"]
+
+    await client.post("/api/v1/identity-verification/start", headers=headers)
+    await client.post(
+        "/api/v1/identity-verification/consent",
+        json={"consent_given": True},
+        headers=headers,
+    )
+    doc_res = await client.post(
+        "/api/v1/identity-verification/documents",
+        files={
+            "front_file": ("front.jpg", build_synthetic_bn_en_nid_front("0123456789"), "image/jpeg"),
+            "back_file": ("back.jpg", build_synthetic_bn_en_nid_back(), "image/jpeg"),
+        },
+        headers=headers,
+    )
+    assert doc_res.status_code == 200
+    draft_id = doc_res.json()["draft_id"]
+    await verification_service.wait_for_draft_ocr(draft_id, timeout=20.0)
+
+    confirm_res = await client.put(
+        "/api/v1/identity-verification/review-info",
+        json={
+            "full_name": "MD KARIM HASAN",
+            "name_en": "MD KARIM HASAN",
+            "name_bn": "করিম হাসান",
+            "nid_number": "0123456789",
+            "date_of_birth": "05 Mar 1992",
+            "father_name": "কামাল হাসান",
+            "mother_name": "আমিনা বেগম",
+            "address": "ধানমন্ডি, ঢাকা ১২০৫",
+            "blood_group": "B+",
+            "user_edited_fields": [],
+        },
+        headers=headers,
+    )
+    assert confirm_res.status_code == 200
+
+    ch_res = await client.post("/api/v1/identity-verification/selfie/challenge", headers=headers)
+    assert ch_res.status_code == 200
+    ch = ch_res.json()
+    req_dir = ch["turn_direction"]
+    req_actions = ch["actions"]
+    nonce = ch["nonce"]
+
+    def _err_msg(resp) -> str:
+        body = resp.json()
+        return str((body.get("error") or {}).get("message") or body.get("detail") or "").lower()
+
+    # 1. Static portrait -> must fail & NOT submit to MANUAL_REVIEW
+    static_vid = build_selfie_challenge_video(mode="static", turn_direction=req_dir, actions=req_actions)
+    r_static = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("static.mp4", static_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_static.status_code == 400
+    assert (await client.get("/api/v1/identity-verification/status", headers=headers)).json()["status"] != "MANUAL_REVIEW"
+
+    # 2. Portrait moved sideways (no landmark yaw / blink) -> must fail
+    sideways_vid = build_selfie_challenge_video(mode="sideways_translate", turn_direction=req_dir, actions=req_actions)
+    r_sideways = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("sideways.mp4", sideways_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_sideways.status_code == 400
+    assert (await client.get("/api/v1/identity-verification/status", headers=headers)).json()["status"] != "MANUAL_REVIEW"
+
+    # 3. Blink without a head turn -> must fail with head turn message
+    blink_only_vid = build_selfie_challenge_video(mode="blink_only", turn_direction=req_dir, actions=req_actions)
+    r_blink_only = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("blink_only.mp4", blink_only_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_blink_only.status_code == 400
+    assert "turn" in _err_msg(r_blink_only)
+
+    # 4. Wrong turn direction -> must fail with wrong turn direction error
+    wrong_dir_vid = build_selfie_challenge_video(mode="wrong_turn", turn_direction=req_dir, actions=req_actions)
+    r_wrong_dir = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("wrong_dir.mp4", wrong_dir_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_wrong_dir.status_code == 400
+    assert "wrong turn direction" in _err_msg(r_wrong_dir)
+
+    # 5. Actions performed in wrong order -> must fail with order error
+    wrong_ord_vid = build_selfie_challenge_video(mode="wrong_order", turn_direction=req_dir, actions=req_actions)
+    r_wrong_ord = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("wrong_order.mp4", wrong_ord_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_wrong_ord.status_code == 400
+    assert "order" in _err_msg(r_wrong_ord)
+
+    # 6. Verify NID uploads & confirmed OCR info remain preserved across all retries
+    st_after = (await client.get("/api/v1/identity-verification/status", headers=headers)).json()
+    assert st_after["has_nid_front"] is True
+    assert st_after["has_nid_back"] is True
+    assert st_after["extracted_info"]["user_confirmed"] is True
+    assert st_after["extracted_info"]["nid_number"] == "0123456789"
+    assert st_after["status"] != "MANUAL_REVIEW"
+
+    # 7. Expired challenge -> must fail with expired error
+    row_res = await db.execute(select(IdentityVerification).where(IdentityVerification.draft_id == draft_id))
+    rec = row_res.scalar_one()
+    ch_meta = json.loads(rec.selfie_challenge_json)
+    ch_meta["expires_at"] = "2020-01-01T00:00:00+00:00"
+    rec.selfie_challenge_json = json.dumps(ch_meta)
+    await db.commit()
+
+    valid_old_vid = build_selfie_challenge_video(mode="valid", turn_direction=req_dir, actions=req_actions)
+    r_expired = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("expired.mp4", valid_old_vid, "video/mp4")},
+        data={"challenge_nonce": nonce},
+        headers=headers,
+    )
+    assert r_expired.status_code == 400
+    assert "expired" in _err_msg(r_expired)
+
+    # 8. Issue fresh challenge & submit valid matching video -> MANUAL_REVIEW
+    fresh_ch = (await client.post("/api/v1/identity-verification/selfie/challenge", headers=headers)).json()
+    fresh_valid_vid = build_selfie_challenge_video(
+        mode="valid",
+        turn_direction=fresh_ch["turn_direction"],
+        actions=fresh_ch["actions"],
+    )
+    r_ok = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("valid.mp4", fresh_valid_vid, "video/mp4")},
+        data={"challenge_nonce": fresh_ch["nonce"]},
+        headers=headers,
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["status"] == "MANUAL_REVIEW"
+    assert r_ok.json()["has_selfie_video"] is True
