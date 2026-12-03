@@ -179,7 +179,14 @@ def _extract_card_roi_if_clear(bgr: np.ndarray) -> np.ndarray:
     return best_roi if best_roi is not None else bgr
 
 
-def _ocr_single_mat(mat: np.ndarray, *, tess_dir: Path, lang: str, timeout_s: int) -> tuple[str, str]:
+def _ocr_single_mat(
+    mat: np.ndarray,
+    *,
+    tess_dir: Path,
+    lang: str,
+    timeout_s: int,
+    psm: int = 6,
+) -> tuple[str, str]:
     import pytesseract
 
     os.environ["OMP_THREAD_LIMIT"] = "1"
@@ -197,7 +204,7 @@ def _ocr_single_mat(mat: np.ndarray, *, tess_dir: Path, lang: str, timeout_s: in
     green = resized[:, :, 1]
     enhanced = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(green)
 
-    cfg = f"--tessdata-dir {tess_dir} --oem 1 --psm 6"
+    cfg = f"--tessdata-dir {tess_dir} --oem 1 --psm {psm}"
     try:
         txt = pytesseract.image_to_string(enhanced, lang=lang, config=cfg, timeout=timeout_s) or ""
         return txt, "ok"
@@ -270,14 +277,16 @@ def _score_nid_ocr_text(raw: str, *, side: str) -> int:
     return score + min(15, len(re.findall(r"[A-Za-z0-9\u0980-\u09FF]{3,}", norm)))
 
 
-def _run_side_ocr(bgr: np.ndarray, *, side: str) -> tuple[str, str]:
+def _run_side_ocr_with_candidate(
+    bgr: np.ndarray, *, side: str
+) -> tuple[str, str, np.ndarray | None, Path, str]:
     tess_dir = resolve_tessdata_dir()
     if not (tess_dir / "eng.traineddata").exists():
-        return "", "unavailable"
+        return "", "unavailable", None, tess_dir, "eng"
     try:
         import pytesseract  # noqa: F401
     except Exception:
-        return "", "unavailable"
+        return "", "unavailable", None, tess_dir, "eng"
 
     lang = "eng+ben" if (tess_dir / "ben.traineddata").exists() else "eng"
     roi = _extract_card_roi_if_clear(bgr)
@@ -297,28 +306,42 @@ def _run_side_ocr(bgr: np.ndarray, *, side: str) -> tuple[str, str]:
         )
 
     best_txt, best_st = "", "error"
+    best_candidate: np.ndarray | None = candidates[0]
     best_score = -1
     saw_timeout = False
     for idx, candidate in enumerate(candidates):
-        # Background OCR has generous timeout budget so slow 0.1-vCPU containers complete cleanly
         pass_timeout = 90 if idx == 0 else 65
-        txt, st = _ocr_single_mat(candidate, tess_dir=tess_dir, lang=lang, timeout_s=pass_timeout)
+        txt, st = _ocr_single_mat(candidate, tess_dir=tess_dir, lang=lang, timeout_s=pass_timeout, psm=6)
         if st == "timeout" and not txt:
             saw_timeout = True
             continue
         sc = _score_nid_ocr_text(txt, side=side)
         if sc > best_score:
-            best_txt, best_st, best_score = txt, st, sc
+            best_txt, best_st, best_score, best_candidate = txt, st, sc, candidate
         if sc >= 55:
             break
 
     if not best_txt and saw_timeout:
-        return "", "timeout"
-    return best_txt, best_st
+        return "", "timeout", None, tess_dir, lang
+    return best_txt, best_st, best_candidate, tess_dir, lang
+
+
+def _run_side_ocr(bgr: np.ndarray, *, side: str) -> tuple[str, str]:
+    txt, st, _, _, _ = _run_side_ocr_with_candidate(bgr, side=side)
+    return txt, st
 
 
 def _clean_line(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" :|-\t\r\n")
+
+
+def _clean_bn_value(s: str) -> str:
+    cleaned = _clean_line(s)
+    # Remove isolated Latin OCR token artifacts before Bangla text (e.g. "cate ", "one ", "SVAN: ")
+    cleaned = re.sub(r"^[A-Za-z0-9]{1,8}\s*[:ঃ\-]?\s+(?=[\u0980-\u09FF])", "", cleaned)
+    # Remove trailing orphaned combining halant/virama artifacts without altering real words
+    cleaned = re.sub(r"[\s\u09CD\u200C]+$", "", cleaned)
+    return _clean_line(cleaned)
 
 
 def _normalize_bangla_dob(norm_text: str) -> str:
@@ -356,11 +379,13 @@ def _parse_front_fields(front_raw: str) -> tuple[dict[str, str], str]:
 
     # 3. English Name
     name_en = ""
+    name_en_idx = -1
     for i, line in enumerate(lines):
         low = line.lower()
         m_inline = re.search(r"\bname\b\s*[:\-]\s*([A-Za-z][A-Za-z.\s]{2,70})", line, re.IGNORECASE)
         if m_inline:
             name_en = _clean_line(m_inline.group(1))
+            name_en_idx = i
             break
         if re.fullmatch(r"name\s*:?", low) and i + 1 < len(lines):
             nxt = _clean_line(lines[i + 1])
@@ -368,11 +393,12 @@ def _parse_front_fields(front_raw: str) -> tuple[dict[str, str], str]:
                 r"^(date|nid|id|father|mother)", nxt, re.IGNORECASE
             ):
                 name_en = nxt
+                name_en_idx = i
                 break
 
     if not name_en:
         skip_words = ("REPUBLIC", "BANGLADESH", "NATIONAL", "CARD", "GOVERNMENT", "ELECTION", "NID")
-        for line in lines:
+        for i, line in enumerate(lines):
             cleaned = _clean_line(line)
             if (
                 re.fullmatch(r"[A-Z][A-Z.\s]{4,60}", cleaned)
@@ -380,45 +406,74 @@ def _parse_front_fields(front_raw: str) -> tuple[dict[str, str], str]:
                 and not any(sw in cleaned for sw in skip_words)
             ):
                 name_en = cleaned
+                name_en_idx = i
                 break
 
-    # 4. Bangla Name
+    # 4. Bangla Name (supports slight label OCR drift + adjacent row right above English Name)
     name_bn = ""
+    _header_bn = ("গণপ্রজাতন্ত্রী", "বাংলাদেশ", "সরকার", "জাতীয়", "পরিচয়", "গ্রাম", "ঠিকানা")
     for i, line in enumerate(lines):
-        if "নাম" in line and "গ্রাম" not in line:
-            after = _clean_line(line.split("নাম", 1)[-1])
+        m_bn_lbl = re.search(r"(?:নাম|নম|নান|নাষ|নামঃ)\s*[:ঃ\-]?\s*(.*)", line)
+        if m_bn_lbl and "গ্রাম" not in line and not any(h in line for h in _header_bn):
+            after = _clean_bn_value(m_bn_lbl.group(1))
             if re.search(r"[\u0980-\u09FF]{2,}", after):
                 name_bn = after
                 break
             if i + 1 < len(lines) and re.search(r"[\u0980-\u09FF]{2,}", lines[i + 1]):
-                nxt = _clean_line(lines[i + 1])
+                nxt = _clean_bn_value(lines[i + 1])
                 if not any(lbl in nxt for lbl in ("পিতা", "মাতা", "জন্ম", "Name")):
                     name_bn = nxt
                     break
+
+    if not name_bn and name_en_idx > 0:
+        prev_line = lines[name_en_idx - 1]
+        if not any(h in prev_line for h in _header_bn) and re.search(r"[\u0980-\u09FF]{2,}", prev_line):
+            candidate = prev_line.split(":", 1)[-1].split("ঃ", 1)[-1]
+            cleaned = _clean_bn_value(candidate)
+            if re.search(r"[\u0980-\u09FF]{2,}", cleaned):
+                name_bn = cleaned
 
     # 5. Father & Mother Names (Bangla or English)
     father_name = ""
     mother_name = ""
     for i, line in enumerate(lines):
         low = line.lower()
-        if not father_name and ("পিতা" in line or "father" in low):
+        if not father_name and (
+            re.search(r"(?:পিতা|পিত|পতা)\s*[:ঃ\-]?", line) or "father" in low
+        ):
             after = re.split(
-                r"পিতা|father(?:'s)?(?:\s*name)?", line, maxsplit=1, flags=re.IGNORECASE
+                r"(?:পিতা|পিত|পতা)\s*[:ঃ\-]?|father(?:'s)?(?:\s*name)?",
+                line,
+                maxsplit=1,
+                flags=re.IGNORECASE,
             )[-1]
-            cleaned = _clean_line(after)
-            if len(cleaned) >= 2:
+            cleaned = _clean_bn_value(after)
+            if len(cleaned) >= 2 and re.search(r"[A-Za-z\u0980-\u09FF]{2,}", cleaned):
                 father_name = cleaned
             elif i + 1 < len(lines):
-                father_name = _clean_line(lines[i + 1])
-        if not mother_name and ("মাতা" in line or "mother" in low):
+                nxt = _clean_bn_value(lines[i + 1])
+                if len(nxt) >= 2 and re.search(r"[A-Za-z\u0980-\u09FF]{2,}", nxt) and not any(
+                    lbl in nxt.lower() for lbl in ("মাতা", "mother", "date", "birth", "id no")
+                ):
+                    father_name = nxt
+        if not mother_name and (
+            re.search(r"(?:মাতা|মাত|মতা)\s*[:ঃ\-]?", line) or "mother" in low
+        ):
             after = re.split(
-                r"মাতা|mother(?:'s)?(?:\s*name)?", line, maxsplit=1, flags=re.IGNORECASE
+                r"(?:মাতা|মাত|মতা)\s*[:ঃ\-]?|mother(?:'s)?(?:\s*name)?",
+                line,
+                maxsplit=1,
+                flags=re.IGNORECASE,
             )[-1]
-            cleaned = _clean_line(after)
-            if len(cleaned) >= 2:
+            cleaned = _clean_bn_value(after)
+            if len(cleaned) >= 2 and re.search(r"[A-Za-z\u0980-\u09FF]{2,}", cleaned):
                 mother_name = cleaned
             elif i + 1 < len(lines):
-                mother_name = _clean_line(lines[i + 1])
+                nxt = _clean_bn_value(lines[i + 1])
+                if len(nxt) >= 2 and re.search(r"[A-Za-z\u0980-\u09FF]{2,}", nxt) and not any(
+                    lbl in nxt.lower() for lbl in ("date", "birth", "id no", "পিতা")
+                ):
+                    mother_name = nxt
 
     low_all = norm.lower()
     if "nid no" in low_all or "national id card" in low_all or len(nid_number) == 10:
@@ -459,7 +514,7 @@ def _parse_back_fields(back_raw: str) -> dict[str, str]:
         ):
             capture_addr = True
             after = re.split(r"ঠিকানা|address", line, maxsplit=1, flags=re.IGNORECASE)[-1]
-            cleaned = _clean_line(after)
+            cleaned = _clean_bn_value(after)
             if len(cleaned) >= 3:
                 address_parts.append(cleaned)
             continue
@@ -477,7 +532,7 @@ def _parse_back_fields(back_raw: str) -> dict[str, str]:
                 )
             ):
                 break
-            cleaned = _clean_line(line)
+            cleaned = _clean_bn_value(line)
             if cleaned and len(re.findall(r"[A-Za-z0-9\u0980-\u09FF]", cleaned)) >= 3:
                 address_parts.append(cleaned)
             if len(address_parts) >= 4:
@@ -526,11 +581,30 @@ class NIDExtractionService:
             )
 
         t_ocr = time.perf_counter()
-        raw_text, engine_status = _run_side_ocr(bgr, side="front")
-        ocr_ms = int((time.perf_counter() - t_ocr) * 1000)
-
+        raw_text, engine_status, best_candidate, tess_dir, lang = _run_side_ocr_with_candidate(
+            bgr, side="front"
+        )
         t_parse = time.perf_counter()
         fields, card_format = _parse_front_fields(raw_text)
+
+        # If PSM 6 skipped Bangla lines (e.g. পিতা, মাতা, or নাম next to portrait), backfill cleanly with PSM 11
+        if (
+            best_candidate is not None
+            and engine_status == "ok"
+            and (not fields.get("name_bn") or not fields.get("father_name") or not fields.get("mother_name"))
+        ):
+            sparse_txt, _ = _ocr_single_mat(
+                best_candidate, tess_dir=tess_dir, lang=lang, timeout_s=45, psm=11
+            )
+            if sparse_txt:
+                sparse_fields, _ = _parse_front_fields(sparse_txt)
+                for k, v in sparse_fields.items():
+                    if v and not fields.get(k):
+                        fields[k] = v
+                if fields.get("name_en") and not fields.get("full_name"):
+                    fields["full_name"] = fields["name_en"]
+
+        ocr_ms = int((t_parse - t_ocr) * 1000)
         parse_ms = int((time.perf_counter() - t_parse) * 1000)
 
         populated = sum(1 for v in fields.values() if v)
@@ -593,11 +667,27 @@ class NIDExtractionService:
             )
 
         t_ocr = time.perf_counter()
-        raw_text, engine_status = _run_side_ocr(bgr, side="back")
-        ocr_ms = int((time.perf_counter() - t_ocr) * 1000)
-
+        raw_text, engine_status, best_candidate, tess_dir, lang = _run_side_ocr_with_candidate(
+            bgr, side="back"
+        )
         t_parse = time.perf_counter()
         fields = _parse_back_fields(raw_text)
+
+        if (
+            best_candidate is not None
+            and engine_status == "ok"
+            and (not fields.get("address") or not fields.get("blood_group"))
+        ):
+            sparse_txt, _ = _ocr_single_mat(
+                best_candidate, tess_dir=tess_dir, lang=lang, timeout_s=45, psm=11
+            )
+            if sparse_txt:
+                sparse_fields = _parse_back_fields(sparse_txt)
+                for k, v in sparse_fields.items():
+                    if v and not fields.get(k):
+                        fields[k] = v
+
+        ocr_ms = int((t_parse - t_ocr) * 1000)
         parse_ms = int((time.perf_counter() - t_parse) * 1000)
 
         populated = sum(1 for v in fields.values() if v)
