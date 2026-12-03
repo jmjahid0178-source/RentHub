@@ -1,9 +1,11 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useAuthStore } from "@/features/auth/authStore";
-import { CalendarDays, ChevronDown, Crown } from "lucide-react";
+import { CalendarDays, ChevronDown, Crown, ShieldCheck, ArrowRight } from "lucide-react";
 import dayjs from "dayjs";
+import { adminIdentityApi } from "@/features/identity-verification/api/identityVerificationApi";
 
 import { AdminTodaysAttentionWidget } from "@/features/dashboard/components/admin/AdminTodaysAttentionWidget";
 import { AdminStatCardsWidget } from "@/features/dashboard/components/admin/AdminStatCardsWidget";
@@ -42,14 +44,16 @@ export function AdminDashboard() {
   });
   
   const [recentBookings, setRecentBookings] = useState([]);
+  const [pendingVerifications, setPendingVerifications] = useState<any[]>([]);
   const [timeRange, setTimeRange] = useState("7D");
 
   useEffect(() => {
     const fetchAdminData = async () => {
       try {
-        const [statsRes, bookingsRes] = await Promise.all([
+        const [statsRes, bookingsRes, verifRes] = await Promise.all([
           apiClient.get("/analytics/admin-stats", { params: { range: timeRange } }).then(r => r.data).catch(() => null),
-          apiClient.get("/bookings", { params: { limit: 6 } }).then(r => r.data).catch(() => [])
+          apiClient.get("/bookings", { params: { limit: 6 } }).then(r => r.data).catch(() => []),
+          adminIdentityApi.list("MANUAL_REVIEW", 0, 5).catch(() => []),
         ]);
         
         if (statsRes) {
@@ -57,6 +61,7 @@ export function AdminDashboard() {
         }
         
         setRecentBookings(bookingsRes || []);
+        setPendingVerifications(Array.isArray(verifRes) ? verifRes : []);
       } catch (error) {
         console.error("Failed to fetch admin dashboard data:", error);
       }
@@ -138,6 +143,57 @@ export function AdminDashboard() {
 
         {/* 2. Today's Attention Command Queue Banner */}
         <AdminTodaysAttentionWidget stats={stats} />
+
+        {/* 2b. Pending Identity Verifications Alert Queue */}
+        <div className="bg-white rounded-2xl border border-indigo-200 shadow-sm p-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Identity Verification Queue ({pendingVerifications.length} pending review)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Inspect submitted NID photos, OCR &amp; confirmed info, and live selfie video captures.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/admin/identity-verifications"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 px-3 py-1.5 rounded-lg"
+            >
+              <span>Open Verification Portal</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          {pendingVerifications.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+              {pendingVerifications.map((item) => (
+                <Link
+                  key={item.id}
+                  href={`/admin/identity-verifications/${item.id}`}
+                  className="rounded-xl border border-slate-200 hover:border-indigo-300 bg-slate-50/70 hover:bg-indigo-50/40 p-3 flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {item.nid_full_name || item.user_name || item.user_email}
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {item.document_number_masked || "NID"} ·{" "}
+                      {item.has_selfie_video ? "Selfie Video" : `${item.face_frames_count ?? 0} frames`}
+                    </p>
+                  </div>
+                  <span className="px-2 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold flex-shrink-0">
+                    Review
+                  </span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* 3. Middle Performance Row */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
