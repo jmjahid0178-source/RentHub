@@ -1,5 +1,5 @@
 """
-RentHub — Manual Identity Verification API Endpoints
+RentHub — Manual Identity Verification API Endpoints (Draft + Background OCR)
 """
 
 from __future__ import annotations
@@ -27,13 +27,22 @@ class ConsentRequest(BaseModel):
 
 
 class ExtractedInfoConfirmRequest(BaseModel):
-    full_name: str
-    nid_number: str
-    date_of_birth: str
+    full_name: str = ""
+    name_en: str = ""
+    name_bn: str = ""
+    nid_number: str = ""
+    date_of_birth: str = ""
     father_name: str = ""
     mother_name: str = ""
     address: str = ""
     blood_group: str = ""
+    user_edited_fields: list[str] = []
+
+
+class RetryOCRRequest(BaseModel):
+    side: str = "all"  # front | back | all
+    rotate_front_deg: int = 0
+    rotate_back_deg: int = 0
 
 
 class VerificationStartResponse(BaseModel):
@@ -44,10 +53,27 @@ class VerificationStartResponse(BaseModel):
 
 class DocumentsUploadResponse(BaseModel):
     status: str
+    draft_id: str
+    front_ocr_status: str
+    back_ocr_status: str
     extracted_info: dict[str, Any]
+    message: str
+
+
+class DraftStatusResponse(BaseModel):
+    draft_id: str | None = None
+    status: str
+    front_ocr_status: str
+    back_ocr_status: str
+    front_ocr_error: str | None = None
+    back_ocr_error: str | None = None
+    extracted_info: dict[str, Any] = {}
+    original_extracted_info: dict[str, Any] = {}
     card_format: str | None = None
     document_number_masked: str | None = None
-    message: str
+    nid_front_image: str | None = None
+    nid_back_image: str | None = None
+    ocr_metrics: dict[str, Any] = {}
 
 
 class InfoConfirmResponse(BaseModel):
@@ -66,11 +92,17 @@ class SelfieFramesResponse(BaseModel):
 
 class VerificationStatusResponse(BaseModel):
     status: str
+    draft_id: str | None = None
+    front_ocr_status: str = "NOT_STARTED"
+    back_ocr_status: str = "NOT_STARTED"
+    front_ocr_error: str | None = None
+    back_ocr_error: str | None = None
     attempt_count: int
     card_format: str | None = None
     document_type: str | None = None
     document_number_masked: str | None = None
     extracted_info: dict[str, Any] = {}
+    original_extracted_info: dict[str, Any] = {}
     has_nid_front: bool = False
     has_nid_back: bool = False
     face_frames_count: int = 0
@@ -119,11 +151,11 @@ async def upload_nid_documents(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Step 2: Upload NID front and back photos, extract OCR fields, and store for admin review."""
+    """Step 2: Save both NID photos privately, return draft_id, and run OCR in background."""
     service = IdentityVerificationService(db)
     front_bytes = await front_file.read()
     back_bytes = await back_file.read()
-    result = await service.process_documents(
+    return await service.process_documents(
         current_user,
         front_bytes=front_bytes,
         front_content_type=front_file.content_type or "",
@@ -132,6 +164,47 @@ async def upload_nid_documents(
         back_content_type=back_file.content_type or "",
         back_filename=back_file.filename,
     )
+
+
+@router.get("/drafts/{draft_id}", response_model=DraftStatusResponse)
+async def get_draft_status(
+    draft_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Poll background OCR progress, extracted fields, and saved NID preview images."""
+    service = IdentityVerificationService(db)
+    return await service.get_draft(current_user, draft_id=draft_id)
+
+
+@router.post("/drafts/{draft_id}/retry-ocr", response_model=DraftStatusResponse)
+async def retry_draft_ocr(
+    draft_id: str,
+    body: RetryOCRRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Rotate saved photo(s) if requested and retry front/back OCR using saved draft photos."""
+    service = IdentityVerificationService(db)
+    return await service.retry_draft_ocr(
+        current_user,
+        draft_id=draft_id,
+        side=body.side,
+        rotate_front_deg=body.rotate_front_deg,
+        rotate_back_deg=body.rotate_back_deg,
+    )
+
+
+@router.put("/drafts/{draft_id}/fields", response_model=InfoConfirmResponse)
+async def save_draft_edits(
+    draft_id: str,
+    body: ExtractedInfoConfirmRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Persist live manual edits while OCR is running without overwriting original OCR snapshot."""
+    service = IdentityVerificationService(db)
+    result = await service.save_draft_fields(current_user, body.model_dump(), confirm=False)
     await db.commit()
     return result
 
@@ -142,7 +215,7 @@ async def confirm_nid_info(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Step 3: Save user-rechecked and corrected NID details."""
+    """Step 3: Save & confirm user-rechecked NID details (preserving original OCR separately)."""
     service = IdentityVerificationService(db)
     result = await service.confirm_extracted_info(current_user, body.model_dump())
     await db.commit()

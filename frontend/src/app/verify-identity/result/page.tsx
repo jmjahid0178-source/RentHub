@@ -103,13 +103,13 @@ function ResultContent() {
       statusData.decision_reason ||
       "Your Bangladesh National ID and live capture have been reviewed and approved. You now have full access to submit rental bookings.";
   } else if (isManualReview) {
-    heading = "Submission Under Admin Review";
-    badgeLabel = "PENDING ADMIN APPROVAL";
+    heading = "Pending review";
+    badgeLabel = "PENDING REVIEW";
     badgeClass = "bg-indigo-50 text-indigo-700 border-indigo-200";
     Icon = Clock;
     iconClass = "text-indigo-600 bg-indigo-50";
     description =
-      "Thank you for submitting your identity verification. Our RentHub verification team is carefully reviewing your NID front & back photos, confirmed details, and guided face captures. You will be approved shortly and notified once bookings are unlocked.";
+      "Your documents have been submitted. A RentHub administrator will review them. You can check your verification status here.";
   }
 
   return (

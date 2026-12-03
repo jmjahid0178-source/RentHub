@@ -9,6 +9,8 @@ export type VerificationStatusValue =
 
 export interface ExtractedNIDInfo {
   full_name: string;
+  name_en?: string;
+  name_bn?: string;
   nid_number: string;
   date_of_birth: string;
   father_name: string;
@@ -19,6 +21,7 @@ export interface ExtractedNIDInfo {
   ocr_status?: string;
   ocr_note?: string;
   user_confirmed?: boolean;
+  user_edited_fields?: string[];
 }
 
 export type ChallengeTypeValue =

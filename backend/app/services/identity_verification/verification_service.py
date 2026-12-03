@@ -1,28 +1,36 @@
 """
-RentHub — Manual Admin Identity Verification Service
+RentHub — Manual Admin Identity Verification Service with Background NID OCR
 
-Steps:
+Workflow:
 1. Consent (`record_consent`)
-2. Bangladesh NID Front & Back Upload + Local OCR Extraction (`process_documents`)
-3. Customer Recheck & Confirmation of Extracted Info (`confirm_extracted_info`)
-4. Guided 2–3s Multi-Expression Camera Capture (`process_face_video_frames`:
-   Look Straight / Turn Right / Turn Left / Blink Eyes / Smile) -> submits as `MANUAL_REVIEW`
-5. Admin Dashboard Review (`admin_review`: APPROVE / REJECT / REQUEST_RETRY / REVOKE)
+2. Fast Document Upload (`process_documents`): validates & stores both NID front/back
+   privately (`PrivateStorageService` + DB backup for restart recovery), generates a
+   `draft_id`, and dispatches independent background OCR jobs for front and back sides.
+3. Recheck Draft (`get_draft`, `retry_draft_ocr`, `update_draft_fields`, `confirm_extracted_info`):
+   - Frontend opens review page immediately once images are saved.
+   - Polls draft OCR status; preserves concurrent manual edits; supports independent
+     side rotation & retry without re-uploading.
+   - Keeps `original_extracted_info_json` separate from user-confirmed `extracted_info_json`.
+4. Guided Face Capture (`process_face_video_frames`) -> sets `MANUAL_REVIEW`.
+5. Admin Dashboard Review (`admin_review`) -> APPROVE / REJECT / REQUEST_RETRY / REVOKE.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
 from app.core.exceptions import NotFoundException
 from app.core.logging import get_logger
+from app.database.session import AsyncSessionLocal
 from app.models.identity_verification import IdentityVerification, VerificationStatus
 from app.models.user import User
 from app.repositories.identity_verification import IdentityVerificationRepository
@@ -30,8 +38,11 @@ from app.repositories.user import UserRepository
 from app.services.identity_verification.face_detection import decode_image_bgr
 from app.services.identity_verification.nid_extractor import (
     NIDExtractionService,
-    encode_bgr_to_jpeg_data_uri,
+    data_uri_to_bytes,
+    encode_bgr_to_jpeg_bytes,
     get_nid_extraction_service,
+    jpeg_bytes_to_data_uri,
+    rotate_image_bytes,
 )
 from app.services.identity_verification.private_storage import (
     PrivateStorageService,
@@ -42,6 +53,24 @@ logger = get_logger(__name__)
 
 VERIFICATION_VERSION_MANUAL = "v3_manual_review"
 VERIFICATION_METHOD_MANUAL = "MANUAL_ADMIN_REVIEW"
+
+SUBMISSION_CONFIRMATION_MESSAGE = (
+    "Your documents have been submitted. A RentHub administrator will review them. "
+    "You can check your verification status here."
+)
+
+_ACTIVE_OCR_TASKS: dict[str, asyncio.Task[Any]] = {}
+_OCR_SESSION_FACTORY_OVERRIDE: async_sessionmaker[AsyncSession] | None = None
+
+
+def set_ocr_session_factory(factory: async_sessionmaker[AsyncSession] | None) -> None:
+    """Allow isolated tests to bind background OCR workers to the test DB engine."""
+    global _OCR_SESSION_FACTORY_OVERRIDE
+    _OCR_SESSION_FACTORY_OVERRIDE = factory
+
+
+def get_ocr_session_factory() -> async_sessionmaker[AsyncSession]:
+    return _OCR_SESSION_FACTORY_OVERRIDE or AsyncSessionLocal
 
 
 def _utcnow() -> datetime:
@@ -77,8 +106,214 @@ def _parse_json_list(raw: str | None) -> list[Any]:
         return []
 
 
+async def _load_side_bytes(
+    record: IdentityVerification,
+    side: str,
+    storage: PrivateStorageService,
+) -> bytes | None:
+    if record.draft_id:
+        disk_bytes = await storage.load_draft_image(record.draft_id, side)
+        if disk_bytes:
+            return disk_bytes
+    uri = record.nid_front_image_data if side == "front" else record.nid_back_image_data
+    if uri:
+        try:
+            return data_uri_to_bytes(uri)
+        except Exception:
+            return None
+    return None
+
+
+async def run_ocr_job_for_draft(
+    draft_id: str,
+    sides: tuple[str, ...] = ("front", "back"),
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    extractor: NIDExtractionService | None = None,
+    storage: PrivateStorageService | None = None,
+) -> None:
+    """
+    Execute independent front and/or back NID OCR in the background and persist results.
+    Safe against concurrent user edits and server restarts.
+    """
+    factory = session_factory or get_ocr_session_factory()
+    ext = extractor or get_nid_extraction_service()
+    priv = storage or get_private_storage()
+
+    # Load saved bytes & mark sides PROCESSING first
+    front_bytes: bytes | None = None
+    back_bytes: bytes | None = None
+
+    async with factory() as db:
+        stmt = select(IdentityVerification).where(
+            IdentityVerification.draft_id == draft_id,
+            IdentityVerification.deleted_at.is_(None),
+        )
+        res = await db.execute(stmt)
+        record = res.scalar_one_or_none()
+        if not record:
+            return
+
+        if "front" in sides:
+            record.front_ocr_status = "PROCESSING"
+            record.front_ocr_error = None
+            front_bytes = await _load_side_bytes(record, "front", priv)
+        if "back" in sides:
+            record.back_ocr_status = "PROCESSING"
+            record.back_ocr_error = None
+            back_bytes = await _load_side_bytes(record, "back", priv)
+        await db.commit()
+
+    # Run requested OCR sides independently so one completing/failing never blocks the other
+    async def process_one(side: str, raw_bytes: bytes | None) -> None:
+        if raw_bytes is None:
+            result_fields: dict[str, str] = {}
+            side_status = "FAILED"
+            side_err: str | None = f"Saved NID {side} photo could not be loaded."
+            card_fmt = None
+            metrics = {"decode_ms": 0, "ocr_ms": 0, "parse_ms": 0}
+        else:
+            side_res = (
+                await ext.extract_front(raw_bytes)
+                if side == "front"
+                else await ext.extract_back(raw_bytes)
+            )
+            result_fields = side_res.fields
+            side_status = side_res.status
+            side_err = side_res.error
+            card_fmt = side_res.card_format
+            metrics = {
+                "decode_ms": side_res.decode_ms,
+                "ocr_ms": side_res.ocr_ms,
+                "parse_ms": side_res.parse_ms,
+            }
+
+        async with factory() as db:
+            stmt = select(IdentityVerification).where(
+                IdentityVerification.draft_id == draft_id,
+                IdentityVerification.deleted_at.is_(None),
+            )
+            res = await db.execute(stmt)
+            rec = res.scalar_one_or_none()
+            if not rec:
+                return
+
+            orig = _parse_json_dict(rec.original_extracted_info_json)
+            curr = _parse_json_dict(rec.extracted_info_json)
+            all_metrics = _parse_json_dict(rec.ocr_metrics_json)
+            edited_fields = set(curr.get("user_edited_fields") or [])
+
+            for key, val in result_fields.items():
+                if val:
+                    orig[key] = str(val)
+                    if key not in edited_fields and not curr.get(key):
+                        curr[key] = str(val)
+                else:
+                    orig.setdefault(key, "")
+
+            if side == "front":
+                rec.front_ocr_status = side_status
+                rec.front_ocr_error = side_err
+                if card_fmt:
+                    rec.card_format = card_fmt
+                    orig["card_format"] = card_fmt
+                    curr.setdefault("card_format", card_fmt)
+                nid_val = curr.get("nid_number") or orig.get("nid_number")
+                if nid_val:
+                    rec.document_number_masked = _mask_nid(str(nid_val))
+            else:
+                rec.back_ocr_status = side_status
+                rec.back_ocr_error = side_err
+
+            all_metrics[side] = metrics
+            rec.original_extracted_info_json = json.dumps(orig, ensure_ascii=False)
+            rec.extracted_info_json = json.dumps(curr, ensure_ascii=False)
+            rec.ocr_metrics_json = json.dumps(all_metrics, ensure_ascii=False)
+            await db.commit()
+
+    tasks = []
+    if "front" in sides:
+        tasks.append(process_one("front", front_bytes))
+    if "back" in sides:
+        tasks.append(process_one("back", back_bytes))
+
+    if tasks:
+        await asyncio.gather(*tasks)
+
+
+def schedule_draft_ocr(
+    draft_id: str,
+    sides: tuple[str, ...] = ("front", "back"),
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    extractor: NIDExtractionService | None = None,
+) -> asyncio.Task[Any]:
+    """Dispatch OCR background task for a draft without blocking the upload HTTP response."""
+    existing = _ACTIVE_OCR_TASKS.get(draft_id)
+    if existing and not existing.done():
+        existing.cancel()
+
+    task = asyncio.create_task(
+        run_ocr_job_for_draft(
+            draft_id,
+            sides=sides,
+            session_factory=session_factory,
+            extractor=extractor,
+        )
+    )
+    _ACTIVE_OCR_TASKS[draft_id] = task
+    task.add_done_callback(lambda t: _ACTIVE_OCR_TASKS.pop(draft_id, None) if _ACTIVE_OCR_TASKS.get(draft_id) is t else None)
+    return task
+
+
+async def wait_for_draft_ocr(draft_id: str, timeout: float = 15.0) -> None:
+    """Await any active background OCR task for a draft (used in automated tests)."""
+    task = _ACTIVE_OCR_TASKS.get(draft_id)
+    if task and not task.done():
+        await asyncio.wait_for(task, timeout=timeout)
+
+
+async def recover_pending_ocr_drafts(
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> int:
+    """Re-queue any PENDING/PROCESSING OCR drafts interrupted by a server restart."""
+    factory = session_factory or get_ocr_session_factory()
+    recovered = 0
+    try:
+        async with factory() as db:
+            stmt = select(IdentityVerification).where(
+                IdentityVerification.draft_id.is_not(None),
+                IdentityVerification.deleted_at.is_(None),
+                (
+                    IdentityVerification.front_ocr_status.in_(["PENDING", "PROCESSING"])
+                    | IdentityVerification.back_ocr_status.in_(["PENDING", "PROCESSING"])
+                ),
+            )
+            res = await db.execute(stmt)
+            rows = res.scalars().all()
+            for row in rows:
+                pending_sides: list[str] = []
+                if row.front_ocr_status in ("PENDING", "PROCESSING"):
+                    pending_sides.append("front")
+                if row.back_ocr_status in ("PENDING", "PROCESSING"):
+                    pending_sides.append("back")
+                if pending_sides and row.draft_id:
+                    schedule_draft_ocr(
+                        row.draft_id,
+                        sides=tuple(pending_sides),
+                        session_factory=factory,
+                    )
+                    recovered += 1
+        if recovered:
+            logger.info("ocr_drafts_recovered_on_startup", count=recovered)
+    except Exception as exc:
+        logger.warning("ocr_draft_recovery_warning", error=str(exc))
+    return recovered
+
+
 class IdentityVerificationService:
-    """Orchestrates the 6-step manual NID + guided face verification workflow."""
+    """Orchestrates manual NID verification with async background OCR drafts."""
 
     def __init__(
         self,
@@ -112,6 +347,26 @@ class IdentityVerificationService:
             user_obj.identity_verification_status = new_status.value
             await self.db.flush()
 
+    def _serialize_draft(self, record: IdentityVerification) -> dict[str, Any]:
+        curr = _parse_json_dict(record.extracted_info_json)
+        orig = _parse_json_dict(record.original_extracted_info_json)
+        metrics = _parse_json_dict(record.ocr_metrics_json)
+        return {
+            "draft_id": record.draft_id,
+            "status": record.status,
+            "front_ocr_status": record.front_ocr_status,
+            "back_ocr_status": record.back_ocr_status,
+            "front_ocr_error": record.front_ocr_error,
+            "back_ocr_error": record.back_ocr_error,
+            "extracted_info": curr,
+            "original_extracted_info": orig,
+            "card_format": record.card_format,
+            "document_number_masked": record.document_number_masked,
+            "nid_front_image": record.nid_front_image_data,
+            "nid_back_image": record.nid_back_image_data,
+            "ocr_metrics": metrics,
+        }
+
     async def start_verification(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
 
@@ -126,7 +381,7 @@ class IdentityVerificationService:
             return {
                 "status": VerificationStatus.MANUAL_REVIEW.value,
                 "already_verified": False,
-                "message": "Your verification submission is currently under admin review.",
+                "message": SUBMISSION_CONFIRMATION_MESSAGE,
             }
 
         record.status = VerificationStatus.PENDING.value
@@ -169,7 +424,9 @@ class IdentityVerificationService:
         back_bytes: bytes,
         back_content_type: str,
         back_filename: str | None,
+        schedule_background_ocr: bool = True,
     ) -> dict[str, Any]:
+        """Validate & store NID front/back immediately, return draft_id, and start background OCR."""
         record = await self.get_or_create_record(user)
 
         if record.status == VerificationStatus.VERIFIED.value:
@@ -199,18 +456,50 @@ class IdentityVerificationService:
                     detail=f"{label} image exceeds maximum size of {settings.IDENTITY_DOCUMENT_MAX_SIZE_MB}MB.",
                 )
 
+        loop = asyncio.get_running_loop()
         try:
-            bundle = await self.extractor.process_nid_pair(front_bytes, back_bytes)
+            front_jpg, front_uri, front_dec_ms = await loop.run_in_executor(
+                None, self.extractor.prepare_uploaded_image_sync, front_bytes
+            )
+            back_jpg, back_uri, back_dec_ms = await loop.run_in_executor(
+                None, self.extractor.prepare_uploaded_image_sync, back_bytes
+            )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        extracted = bundle.extracted_info
-        record.nid_front_image_data = bundle.front_data_uri
-        record.nid_back_image_data = bundle.back_data_uri
-        record.extracted_info_json = json.dumps(extracted, ensure_ascii=False)
+        draft_id = uuid.uuid4().hex
+        await self.storage.save_draft_image(draft_id, "front", front_jpg)
+        await self.storage.save_draft_image(draft_id, "back", back_jpg)
+
+        empty_fields = {
+            "name_en": "",
+            "name_bn": "",
+            "full_name": "",
+            "nid_number": "",
+            "date_of_birth": "",
+            "father_name": "",
+            "mother_name": "",
+            "address": "",
+            "blood_group": "",
+            "user_confirmed": False,
+        }
+
+        record.draft_id = draft_id
+        record.nid_front_image_data = front_uri
+        record.nid_back_image_data = back_uri
+        record.front_ocr_status = "PENDING"
+        record.back_ocr_status = "PENDING"
+        record.front_ocr_error = None
+        record.back_ocr_error = None
+        record.original_extracted_info_json = json.dumps(empty_fields, ensure_ascii=False)
+        record.extracted_info_json = json.dumps(empty_fields, ensure_ascii=False)
+        record.ocr_metrics_json = json.dumps(
+            {
+                "front_upload_decode_ms": front_dec_ms,
+                "back_upload_decode_ms": back_dec_ms,
+            }
+        )
         record.document_type = "NID"
-        record.card_format = extracted.get("card_format") or "BD_NID"
-        record.document_number_masked = _mask_nid(extracted.get("nid_number"))
         record.document_screened = True
         record.status = VerificationStatus.PENDING.value
         record.verification_method = VERIFICATION_METHOD_MANUAL
@@ -218,47 +507,152 @@ class IdentityVerificationService:
         record.decision_reason = None
 
         await self._sync_user_status(user.id, VerificationStatus.PENDING)
-        await self.db.flush()
+        await self.db.commit()
 
-        logger.info("manual_nid_documents_stored", user_id=str(user.id), card_format=record.card_format)
+        if schedule_background_ocr:
+            schedule_draft_ocr(draft_id, sides=("front", "back"), extractor=self.extractor)
+
+        logger.info(
+            "manual_nid_draft_saved",
+            user_id=str(user.id),
+            draft_id=draft_id,
+            front_decode_ms=front_dec_ms,
+            back_decode_ms=back_dec_ms,
+        )
 
         return {
             "status": "DOCUMENTS_UPLOADED",
-            "extracted_info": extracted,
-            "card_format": record.card_format,
-            "document_number_masked": record.document_number_masked,
-            "message": "NID front and back photos uploaded. Please carefully recheck the extracted information before continuing.",
+            "draft_id": draft_id,
+            "front_ocr_status": "PENDING",
+            "back_ocr_status": "PENDING",
+            "extracted_info": empty_fields,
+            "message": "Photos saved. Reading your NID details…",
         }
 
-    async def confirm_extracted_info(
+    async def get_draft(self, user: User, draft_id: str | None = None) -> dict[str, Any]:
+        record = await self.get_or_create_record(user)
+        if draft_id and record.draft_id and draft_id != record.draft_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Verification draft not found.",
+            )
+        if not record.nid_front_image_data or not record.nid_back_image_data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No uploaded NID photos found. Please upload both sides first.",
+            )
+        return self._serialize_draft(record)
+
+    async def retry_draft_ocr(
+        self,
+        user: User,
+        *,
+        draft_id: str,
+        side: str = "all",
+        rotate_front_deg: int = 0,
+        rotate_back_deg: int = 0,
+        schedule_background_ocr: bool = True,
+    ) -> dict[str, Any]:
+        record = await self.get_or_create_record(user)
+        if not record.draft_id or record.draft_id != draft_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Verification draft not found.",
+            )
+
+        target_sides: list[str] = []
+        if side in ("front", "all"):
+            target_sides.append("front")
+        if side in ("back", "all"):
+            target_sides.append("back")
+        if not target_sides:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid side. Must be front, back, or all.",
+            )
+
+        # Rotate saved images in-place if requested (without requiring re-upload)
+        if rotate_front_deg % 360 != 0:
+            raw_f = await _load_side_bytes(record, "front", self.storage)
+            if raw_f:
+                rot_bytes, rot_uri = rotate_image_bytes(raw_f, rotate_front_deg)
+                await self.storage.save_draft_image(draft_id, "front", rot_bytes)
+                record.nid_front_image_data = rot_uri
+                if "front" not in target_sides:
+                    target_sides.append("front")
+
+        if rotate_back_deg % 360 != 0:
+            raw_b = await _load_side_bytes(record, "back", self.storage)
+            if raw_b:
+                rot_bytes, rot_uri = rotate_image_bytes(raw_b, rotate_back_deg)
+                await self.storage.save_draft_image(draft_id, "back", rot_bytes)
+                record.nid_back_image_data = rot_uri
+                if "back" not in target_sides:
+                    target_sides.append("back")
+
+        if "front" in target_sides:
+            record.front_ocr_status = "PENDING"
+            record.front_ocr_error = None
+        if "back" in target_sides:
+            record.back_ocr_status = "PENDING"
+            record.back_ocr_error = None
+
+        await self.db.commit()
+
+        if schedule_background_ocr:
+            schedule_draft_ocr(
+                draft_id,
+                sides=tuple(target_sides),
+                extractor=self.extractor,
+            )
+
+        return self._serialize_draft(record)
+
+    async def save_draft_fields(
         self,
         user: User,
         payload: dict[str, Any],
+        *,
+        confirm: bool = False,
     ) -> dict[str, Any]:
+        """Save user edits (during or after OCR) without clobbering original OCR output."""
         record = await self.get_or_create_record(user)
 
         if not record.nid_front_image_data or not record.nid_back_image_data:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please upload both NID front and back images before confirming your details.",
+                detail="Please upload both NID front and back images first.",
             )
 
         existing = _parse_json_dict(record.extracted_info_json)
-        full_name = str(payload.get("full_name") or "").strip()
+        name_en = str(payload.get("name_en") or "").strip()
+        name_bn = str(payload.get("name_bn") or "").strip()
+        full_name = str(payload.get("full_name") or "").strip() or name_en or name_bn
+        if not name_en and full_name and not name_bn:
+            name_en = full_name
+
+        # Keep NID strictly as string to preserve leading zeros
         nid_number = str(payload.get("nid_number") or "").strip()
         date_of_birth = str(payload.get("date_of_birth") or "").strip()
         father_name = str(payload.get("father_name") or "").strip()
         mother_name = str(payload.get("mother_name") or "").strip()
         address = str(payload.get("address") or "").strip()
         blood_group = str(payload.get("blood_group") or "").strip()
+        edited_fields = list(
+            set(existing.get("user_edited_fields") or [])
+            | set(payload.get("user_edited_fields") or [])
+        )
 
-        if not full_name or not nid_number or not date_of_birth:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Full Name, NID Number, and Date of Birth are required.",
-            )
+        if confirm:
+            if not full_name or not nid_number or not date_of_birth:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Name, NID Number, and Date of Birth are required.",
+                )
 
-        confirmed = {
+        updated = {
+            "name_en": name_en,
+            "name_bn": name_bn,
             "full_name": full_name,
             "nid_number": nid_number,
             "date_of_birth": date_of_birth,
@@ -267,18 +661,31 @@ class IdentityVerificationService:
             "address": address,
             "blood_group": blood_group,
             "card_format": existing.get("card_format") or record.card_format or "BD_NID",
-            "user_confirmed": True,
+            "user_edited_fields": edited_fields,
+            "user_confirmed": bool(confirm),
         }
 
-        record.extracted_info_json = json.dumps(confirmed, ensure_ascii=False)
-        record.document_number_masked = _mask_nid(nid_number)
+        record.extracted_info_json = json.dumps(updated, ensure_ascii=False)
+        if nid_number:
+            record.document_number_masked = _mask_nid(nid_number)
         await self.db.flush()
 
         return {
-            "status": "INFO_CONFIRMED",
-            "extracted_info": confirmed,
-            "message": "NID details confirmed. Continue to guided face capture.",
+            "status": "INFO_CONFIRMED" if confirm else "DRAFT_SAVED",
+            "extracted_info": updated,
+            "message": (
+                "NID details confirmed. Continue to guided face capture."
+                if confirm
+                else "Draft edits saved."
+            ),
         }
+
+    async def confirm_extracted_info(
+        self,
+        user: User,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self.save_draft_fields(user, payload, confirm=True)
 
     async def process_face_video_frames(
         self,
@@ -303,7 +710,7 @@ class IdentityVerificationService:
         if not extracted.get("user_confirmed"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please recheck and confirm your extracted NID information first.",
+                detail="Please recheck and confirm your NID information before submitting face captures.",
             )
 
         if len(frames) < 2:
@@ -322,11 +729,11 @@ class IdentityVerificationService:
             bgr = decode_image_bgr(raw)
             if bgr is None:
                 continue
-            data_uri = encode_bgr_to_jpeg_data_uri(bgr, max_dim=640, quality=78)
+            jpeg_bytes = encode_bgr_to_jpeg_bytes(bgr, max_dim=640, quality=78)
             encoded_frames.append(
                 {
                     "label": (label or f"Step {idx + 1}").strip()[:60],
-                    "image": data_uri,
+                    "image": jpeg_bytes_to_data_uri(jpeg_bytes),
                 }
             )
 
@@ -343,10 +750,7 @@ class IdentityVerificationService:
         record.verification_outcome = "PENDING_ADMIN_REVIEW"
         record.verification_method = VERIFICATION_METHOD_MANUAL
         record.verification_version = VERIFICATION_VERSION_MANUAL
-        record.decision_reason = (
-            "Your NID images, confirmed details, and live face capture sequence have been submitted. "
-            "An administrator is reviewing your verification and will approve your account shortly."
-        )
+        record.decision_reason = SUBMISSION_CONFIRMATION_MESSAGE
 
         await self._sync_user_status(user.id, VerificationStatus.MANUAL_REVIEW)
         await self.db.flush()
@@ -362,7 +766,7 @@ class IdentityVerificationService:
             "frames_saved": len(encoded_frames),
             "verification_outcome": record.verification_outcome,
             "verification_version": record.verification_version,
-            "message": record.decision_reason,
+            "message": SUBMISSION_CONFIRMATION_MESSAGE,
         }
 
     async def complete_verification(self, user: User) -> dict[str, Any]:
@@ -377,14 +781,21 @@ class IdentityVerificationService:
     async def get_status(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
         extracted = _parse_json_dict(record.extracted_info_json)
+        orig = _parse_json_dict(record.original_extracted_info_json)
         frames = _parse_json_list(record.selfie_frames_data)
         return {
             "status": record.status,
+            "draft_id": record.draft_id,
+            "front_ocr_status": record.front_ocr_status,
+            "back_ocr_status": record.back_ocr_status,
+            "front_ocr_error": record.front_ocr_error,
+            "back_ocr_error": record.back_ocr_error,
             "attempt_count": record.attempt_count,
             "card_format": record.card_format,
             "document_type": record.document_type,
             "document_number_masked": record.document_number_masked,
             "extracted_info": extracted,
+            "original_extracted_info": orig,
             "has_nid_front": bool(record.nid_front_image_data),
             "has_nid_back": bool(record.nid_back_image_data),
             "face_frames_count": len(frames),
@@ -445,6 +856,9 @@ class IdentityVerificationService:
             record.verified_at = None
             record.verification_outcome = "RETRY_REQUESTED"
             record.document_screened = False
+            record.draft_id = None
+            record.front_ocr_status = "NOT_STARTED"
+            record.back_ocr_status = "NOT_STARTED"
             record.nid_front_image_data = None
             record.nid_back_image_data = None
             record.selfie_frames_data = None

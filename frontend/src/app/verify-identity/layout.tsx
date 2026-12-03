@@ -23,7 +23,7 @@ export default function VerifyIdentityLayout({
       className="min-h-screen bg-slate-50 flex flex-col ph-no-capture fs-exclude sentry-block"
     >
       <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
           <Link
             href="/dashboard"
             className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800 transition-colors"
@@ -44,7 +44,7 @@ export default function VerifyIdentityLayout({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-8">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 py-8">
         {children}
       </main>
     </div>
