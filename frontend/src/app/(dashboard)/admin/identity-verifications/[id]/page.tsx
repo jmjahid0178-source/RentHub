@@ -145,12 +145,28 @@ export default function AdminVerificationDetailPage() {
   }, [id]);
 
   const handleAction = async (action: string) => {
+    if (action === "REJECT" && notes.trim().length < 5) {
+      setActionErr(
+        "Please enter a clear rejection reason above (at least 5 characters) before rejecting. The user will receive this reason via email and dashboard notification, and their submitted details will be removed."
+      );
+      return;
+    }
+
     setActionLoading(true);
     setActionErr(null);
     setActionMsg(null);
     try {
       const res = await adminIdentityApi.review(id, action, notes || undefined);
       setActionMsg(res.message || `Verification ${action} completed.`);
+      if (action === "REJECT") {
+        // Reload cleared state cleanly
+        const refreshed = await adminIdentityApi.getById(id).catch(() => null);
+        if (refreshed) {
+          setDetail(refreshed);
+          setSelfieVideoUrl(null);
+          return;
+        }
+      }
       setDetail((prev) =>
         prev
           ? {
@@ -493,7 +509,7 @@ export default function AdminVerificationDetailPage() {
         <textarea
           className="w-full border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-700 resize-none focus:outline-none focus:ring-2 focus:ring-indigo-500"
           rows={3}
-          placeholder="Optional note to show customer (e.g. reason for rejection or retry instructions)..."
+          placeholder="Required for Rejection (min 5 chars): enter the clear reason shown in the user's email, notification, and dashboard popup..."
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
         />

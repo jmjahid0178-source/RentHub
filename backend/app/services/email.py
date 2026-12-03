@@ -12,6 +12,7 @@ A proper template engine (Jinja2) can be added if template complexity grows.
 
 from __future__ import annotations
 
+import html as html_lib
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -178,5 +179,55 @@ class EmailService:
         return await self.send(
             to_email=to_email,
             subject=f"Welcome to RentHub, {first_name}! 🎉",
+            html_body=html,
+        )
+
+    async def send_identity_verification_rejected_email(
+        self, *, to_email: str, first_name: str, reason: str
+    ) -> bool:
+        """Notify user by email when an identity verification request is rejected."""
+        safe_name = html_lib.escape(first_name or "there")
+        safe_reason = html_lib.escape(reason or "Submitted documents did not meet verification criteria.")
+        retry_url = f"{settings.FRONTEND_URL}/verify-identity"
+
+        html = f"""
+        <!DOCTYPE html>
+        <html>
+        <body style="font-family: Inter, Arial, sans-serif; background:#f8fafc; margin:0; padding:40px 20px;">
+          <div style="max-width:520px; margin:0 auto; background:white; border-radius:16px; overflow:hidden; box-shadow:0 4px 24px rgba(0,0,0,0.08);">
+            <div style="background:linear-gradient(135deg,#dc2626,#b91c1c); padding:32px; text-align:center;">
+              <h1 style="color:white; font-size:26px; margin:0; font-weight:900;">RentHub</h1>
+              <p style="color:rgba(255,255,255,0.9); margin:8px 0 0;">Identity Verification Update</p>
+            </div>
+            <div style="padding:36px 32px;">
+              <h2 style="color:#1e293b; font-size:20px; margin:0 0 14px;">Hi {safe_name},</h2>
+              <p style="color:#475569; line-height:1.6; margin:0 0 18px;">
+                Your identity verification request was reviewed by our team and could not be approved.
+              </p>
+              <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:12px; padding:16px; margin:0 0 20px;">
+                <p style="color:#991b1b; font-size:12px; font-weight:700; text-transform:uppercase; margin:0 0 6px;">
+                  Reason Provided
+                </p>
+                <p style="color:#7f1d1d; font-size:14px; line-height:1.5; margin:0;">
+                  {safe_reason}
+                </p>
+              </div>
+              <p style="color:#64748b; font-size:14px; line-height:1.6; margin:0 0 24px;">
+                For your privacy, all previously submitted NID photos, extracted details, and selfie videos have been removed from our database. Please submit a new verification starting from consent.
+              </p>
+              <a href="{retry_url}"
+                 style="display:inline-block; background:linear-gradient(135deg,#4f46e5,#4338ca); color:white;
+                        text-decoration:none; padding:14px 28px; border-radius:10px; font-weight:600;
+                        font-size:15px;">
+                Try Verification Again
+              </a>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+        return await self.send(
+            to_email=to_email,
+            subject="Action Required: Your RentHub Identity Verification Was Rejected",
             html_body=html,
         )

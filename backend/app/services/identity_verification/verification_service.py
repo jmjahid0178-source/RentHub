@@ -33,9 +33,11 @@ from app.core.exceptions import NotFoundException
 from app.core.logging import get_logger
 from app.database.session import AsyncSessionLocal
 from app.models.identity_verification import IdentityVerification, VerificationStatus
+from app.models.notification import Notification
 from app.models.user import User
 from app.repositories.identity_verification import IdentityVerificationRepository
 from app.repositories.user import UserRepository
+from app.services.email import EmailService
 from app.services.identity_verification.face_detection import decode_image_bgr
 from app.services.identity_verification.liveness import get_liveness_service
 from app.services.identity_verification.nid_extractor import (
@@ -418,6 +420,15 @@ class IdentityVerificationService:
         record = await self.get_or_create_record(user)
         record.consent_given = True
         record.consent_at = _utcnow()
+        if record.status in (
+            VerificationStatus.FAILED.value,
+            VerificationStatus.REVOKED.value,
+            VerificationStatus.INCONCLUSIVE.value,
+        ):
+            record.status = VerificationStatus.PENDING.value
+            record.decision_reason = None
+            record.review_notes = None
+            await self._sync_user_status(user.id, VerificationStatus.PENDING)
         await self.db.flush()
 
         return {
@@ -938,6 +949,48 @@ class IdentityVerificationService:
             ),
         }
 
+    async def _purge_submitted_identity_data(self, record: IdentityVerification) -> None:
+        """Delete private files and clear all user-submitted NID/OCR/selfie data from DB."""
+        if record.draft_id:
+            await self.storage.cleanup_session_dir(f"draft_{record.draft_id}")
+        if record.session_id:
+            await self.storage.cleanup_session_dir(record.session_id)
+        for key in (
+            record.selfie_video_filename,
+            record.document_image_filename,
+            record.selfie_image_filename,
+        ):
+            if key:
+                await self.storage.delete_file(key)
+
+        record.nid_front_image_data = None
+        record.nid_back_image_data = None
+        record.selfie_frames_data = None
+        record.selfie_video_filename = None
+        record.selfie_video_mime = None
+        record.selfie_challenge_json = None
+        record.original_extracted_info_json = None
+        record.extracted_info_json = None
+        record.document_number_encrypted = None
+        record.document_number_masked = None
+        record.document_image_filename = None
+        record.selfie_image_filename = None
+        record.card_format = None
+        record.draft_id = None
+        record.front_ocr_status = "NOT_STARTED"
+        record.back_ocr_status = "NOT_STARTED"
+        record.front_ocr_error = None
+        record.back_ocr_error = None
+        record.ocr_metrics_json = None
+        record.face_match_score = None
+        record.liveness_score = None
+        record.liveness_challenge_type = None
+        record.liveness_challenge_nonce = None
+        record.id_photo_matched = False
+        record.document_screened = False
+        record.consent_given = False
+        record.consent_at = None
+
     async def admin_review(
         self,
         verification_id: uuid.UUID,
@@ -962,34 +1015,78 @@ class IdentityVerificationService:
                 or "Your identity has been verified and approved by our team. You can now submit bookings."
             )
             await self._sync_user_status(record.user_id, VerificationStatus.VERIFIED)
+            self.db.add(
+                Notification(
+                    user_id=record.user_id,
+                    type="identity_verification",
+                    title="Identity Verification Approved",
+                    body="Your identity verification has been approved. You now have full access to bookings and listing.",
+                    reference_id=record.id,
+                    reference_type="identity_verification",
+                )
+            )
         elif act == "REJECT":
+            if not clean_notes or len(clean_notes) < 5:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Please provide a clear rejection reason (at least 5 characters) before rejecting.",
+                )
+
+            await self._purge_submitted_identity_data(record)
             record.status = VerificationStatus.FAILED.value
             record.verified_at = None
             record.verification_outcome = "REJECTED_BY_ADMIN"
-            record.decision_reason = (
-                clean_notes
-                or "Your submission could not be approved. Please re-upload clear NID front/back photos and complete face capture."
-            )
+            record.decision_reason = clean_notes
             await self._sync_user_status(record.user_id, VerificationStatus.FAILED)
+
+            self.db.add(
+                Notification(
+                    user_id=record.user_id,
+                    type="identity_verification",
+                    title="Identity Verification Rejected — Try Again",
+                    body=(
+                        f"Your identity verification was rejected. Reason: {clean_notes}. "
+                        "Your submitted information has been removed. Please verify again starting from Step 1 (Consent)."
+                    ),
+                    reference_id=record.id,
+                    reference_type="identity_verification",
+                )
+            )
+
+            target_user = await UserRepository(self.db).get(record.user_id)
+            if target_user and target_user.email:
+                try:
+                    await EmailService().send_identity_verification_rejected_email(
+                        to_email=target_user.email,
+                        first_name=target_user.first_name or "User",
+                        reason=clean_notes,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "rejection_email_dispatch_failed",
+                        user_id=str(record.user_id),
+                        error=str(exc),
+                    )
         elif act == "REQUEST_RETRY":
+            await self._purge_submitted_identity_data(record)
             record.status = VerificationStatus.PENDING.value
             record.verified_at = None
             record.verification_outcome = "RETRY_REQUESTED"
-            record.document_screened = False
-            record.draft_id = None
-            record.front_ocr_status = "NOT_STARTED"
-            record.back_ocr_status = "NOT_STARTED"
-            record.nid_front_image_data = None
-            record.nid_back_image_data = None
-            record.selfie_frames_data = None
-            record.selfie_video_filename = None
-            record.selfie_video_mime = None
-            record.selfie_challenge_json = None
             record.decision_reason = (
                 clean_notes
-                or "An admin requested a new verification capture. Please re-upload your NID front & back and live face sequence."
+                or "An admin requested a new verification capture. Please re-upload your NID front & back and live video."
             )
             await self._sync_user_status(record.user_id, VerificationStatus.PENDING)
+            self.db.add(
+                Notification(
+                    user_id=record.user_id,
+                    type="identity_verification",
+                    title="Identity Verification Retry Requested",
+                    body=record.decision_reason,
+                    reference_id=record.id,
+                    reference_type="identity_verification",
+                )
+            )
         elif act == "REVOKE":
             record.status = VerificationStatus.REVOKED.value
             record.verified_at = None
