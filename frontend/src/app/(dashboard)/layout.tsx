@@ -43,6 +43,7 @@ import {
   RefreshCcw,
   Flag,
   Sparkles,
+  ShieldCheck,
 } from "lucide-react";
 import { useAuthStore } from "@/features/auth/authStore";
 import { useAppStore } from "@/store/appStore";
@@ -150,6 +151,7 @@ export default function DashboardLayout({
   const ADMIN_MAIN_ITEMS = [
     { label: "Dashboard", href: "/dashboard", icon: Home },
     { label: "Lister Approvals", href: "/admin/listers", icon: UserCheck },
+    { label: "Identity Verifications", href: "/admin/identity-verifications", icon: ShieldCheck },
     { label: "Users", href: "/admin/users", icon: Users },
     { label: "Listings", href: "/admin/listings", icon: FileText },
     { label: "Bookings", href: "/admin/bookings", icon: Calendar },
@@ -169,7 +171,6 @@ export default function DashboardLayout({
   const ADMIN_MANAGEMENT_ITEMS = [
     { label: "Categories", href: "/admin/categories", icon: FileBox },
     { label: "Locations", href: "/admin/locations", icon: MapPin },
-    { label: "Verification", href: "/admin/identity-verifications", icon: UserCheck },
     { label: "Notifications", href: "/admin/notifications", icon: Bell },
   ];
 

@@ -41,6 +41,7 @@ interface VerificationRecord {
   has_nid_front?: boolean;
   has_nid_back?: boolean;
   face_frames_count?: number;
+  has_selfie_video?: boolean;
   verified_at: string | null;
   updated_at: string;
   created_at: string;
@@ -167,8 +168,8 @@ export default function AdminIdentityVerificationsPage() {
                       </span>
                     </td>
                     <td className="px-4 py-4 text-xs text-slate-600">
-                      {r.has_nid_front && r.has_nid_back ? "NID F+B" : "No NID"} ·{" "}
-                      {r.face_frames_count ?? 0} face frames
+                      {r.has_nid_front && r.has_nid_back ? "NID F+B" : r.has_nid_front ? "NID Front" : "No NID"} ·{" "}
+                      {r.has_selfie_video ? "Selfie Video" : `${r.face_frames_count ?? 0} frames`}
                     </td>
                     <td className="px-4 py-4 text-slate-500 text-xs">
                       {new Date(r.updated_at || r.created_at).toLocaleDateString()}

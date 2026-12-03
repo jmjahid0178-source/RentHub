@@ -719,11 +719,35 @@ async def get_user_verification_submission(
 
     submission_data = None
     if verification:
+        import json as _json
+
+        def _load_dict(raw):
+            try:
+                val = _json.loads(raw) if raw else {}
+                return val if isinstance(val, dict) else {}
+            except Exception:
+                return {}
+
+        def _load_list(raw):
+            try:
+                val = _json.loads(raw) if raw else []
+                return val if isinstance(val, list) else []
+            except Exception:
+                return []
+
         submission_data = {
             "id": str(verification.id),
             "status": verification.status,
             "document_type": verification.document_type,
             "document_number_masked": verification.document_number_masked,
+            "extracted_info": _load_dict(verification.extracted_info_json),
+            "original_extracted_info": _load_dict(verification.original_extracted_info_json),
+            "nid_front_image": verification.nid_front_image_data,
+            "nid_back_image": verification.nid_back_image_data,
+            "has_nid_front": bool(verification.nid_front_image_data),
+            "has_nid_back": bool(verification.nid_back_image_data),
+            "has_selfie_video": bool(verification.selfie_video_filename),
+            "face_capture_frames": _load_list(verification.selfie_frames_data),
             "document_image_filename": verification.document_image_filename,
             "selfie_image_filename": verification.selfie_image_filename,
             "face_match_score": float(verification.face_match_score) if verification.face_match_score else None,
@@ -742,7 +766,10 @@ async def get_user_verification_submission(
         "user_email": user.email,
         "identity_verification_status": user.identity_verification_status,
         "is_identity_verified": user.is_identity_verified,
-        "has_submission": bool(verification and verification.status != "NOT_STARTED"),
+        "has_submission": bool(
+            verification
+            and (verification.status != "NOT_STARTED" or verification.nid_front_image_data)
+        ),
         "submission": submission_data,
     }
 

@@ -663,29 +663,41 @@ export default function AdminUsersPage() {
 
                   <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/60 space-y-2.5">
                     <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
-                      <span className="text-slate-500 font-medium">Document Type</span>
-                      <span className="font-bold text-slate-800">{submissionData.submission?.document_type || "NID / Passport"}</span>
+                      <span className="text-slate-500 font-medium">Submission Status</span>
+                      <span className="font-bold text-slate-800">{submissionData.submission?.status || "—"}</span>
                     </div>
                     <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
-                      <span className="text-slate-500 font-medium">Document ID Number</span>
-                      <span className="font-mono font-bold text-slate-800 tracking-wider">
-                        {submissionData.submission?.document_number_masked || "Protected"}
+                      <span className="text-slate-500 font-medium">Full Name (NID)</span>
+                      <span className="font-bold text-slate-800">
+                        {submissionData.submission?.extracted_info?.name_en ||
+                          submissionData.submission?.extracted_info?.full_name ||
+                          "—"}
                       </span>
                     </div>
-                    {submissionData.submission?.face_match_score !== null && (
+                    {submissionData.submission?.extracted_info?.name_bn && (
                       <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
-                        <span className="text-slate-500 font-medium">AI Face Match Score</span>
-                        <span className="font-bold text-emerald-600">
-                          {Math.round((submissionData.submission.face_match_score || 0) * 100)}% Match
-                        </span>
+                        <span className="text-slate-500 font-medium">Bangla Name</span>
+                        <span className="font-bold text-slate-800">{submissionData.submission.extracted_info.name_bn}</span>
                       </div>
                     )}
-                    {submissionData.submission?.liveness_score !== null && (
+                    <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
+                      <span className="text-slate-500 font-medium">NID Number</span>
+                      <span className="font-mono font-bold text-slate-800 tracking-wider">
+                        {submissionData.submission?.extracted_info?.nid_number ||
+                          submissionData.submission?.document_number_masked ||
+                          "Protected"}
+                      </span>
+                    </div>
+                    {submissionData.submission?.extracted_info?.date_of_birth && (
                       <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
-                        <span className="text-slate-500 font-medium">Liveness Detection</span>
-                        <span className="font-bold text-emerald-600">
-                          {Math.round((submissionData.submission.liveness_score || 0) * 100)}% (Passed)
-                        </span>
+                        <span className="text-slate-500 font-medium">Date of Birth</span>
+                        <span className="font-semibold text-slate-800">{submissionData.submission.extracted_info.date_of_birth}</span>
+                      </div>
+                    )}
+                    {submissionData.submission?.extracted_info?.address && (
+                      <div className="flex flex-col gap-1 py-1 border-b border-slate-200/60">
+                        <span className="text-slate-500 font-medium">Address</span>
+                        <span className="font-medium text-slate-800">{submissionData.submission.extracted_info.address}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center py-1">
@@ -697,6 +709,44 @@ export default function AdminUsersPage() {
                       </span>
                     </div>
                   </div>
+
+                  {(submissionData.submission?.nid_front_image || submissionData.submission?.nid_back_image) && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {submissionData.submission?.nid_front_image && (
+                        <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+                          <div className="px-2.5 py-1 bg-white border-b border-slate-100 text-[10px] font-semibold text-slate-600">
+                            NID Front
+                          </div>
+                          <img
+                            src={submissionData.submission.nid_front_image}
+                            alt="NID Front"
+                            className="w-full h-28 object-contain"
+                          />
+                        </div>
+                      )}
+                      {submissionData.submission?.nid_back_image && (
+                        <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+                          <div className="px-2.5 py-1 bg-white border-b border-slate-100 text-[10px] font-semibold text-slate-600">
+                            NID Back
+                          </div>
+                          <img
+                            src={submissionData.submission.nid_back_image}
+                            alt="NID Back"
+                            className="w-full h-28 object-contain"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {submissionData.submission?.id && (
+                    <a
+                      href={`/admin/identity-verifications/${submissionData.submission.id}`}
+                      className="block w-full text-center py-2.5 px-4 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs border border-indigo-200 transition-colors"
+                    >
+                      Open Full Video &amp; NID Review Page →
+                    </a>
+                  )}
                 </div>
               ) : (
                 <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl flex items-start gap-3">
