@@ -52,7 +52,7 @@ async function compressBlobToJpeg(blob: Blob, originalName: string): Promise<{ f
       el.src = objectUrl;
     });
 
-    const maxDim = 1400;
+    const maxDim = 1600;
     const scale = Math.max(img.naturalWidth, img.naturalHeight) > maxDim
       ? maxDim / Math.max(img.naturalWidth, img.naturalHeight)
       : 1;
