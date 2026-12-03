@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import re
 import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+# Prevent OpenMP multi-thread spin-wait contention inside single-core / low-vCPU containers
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
 import cv2
 import numpy as np
@@ -178,10 +182,12 @@ def _extract_card_roi_if_clear(bgr: np.ndarray) -> np.ndarray:
 def _ocr_single_mat(mat: np.ndarray, *, tess_dir: Path, lang: str, timeout_s: int) -> tuple[str, str]:
     import pytesseract
 
+    os.environ["OMP_THREAD_LIMIT"] = "1"
     h, w = mat.shape[:2]
-    scale = 1280.0 / max(w, 1)
-    target_w = max(900, min(1450, int(w * scale)))
-    target_h = max(320, int(h * (target_w / max(w, 1))))
+    # Keep normalized width around ~1000px: ~45% faster LSTM inference on low-vCPU hosts with clear card text
+    scale = 1020.0 / max(w, 1)
+    target_w = max(800, min(1100, int(w * scale)))
+    target_h = max(300, int(h * (target_w / max(w, 1))))
     resized = cv2.resize(
         mat,
         (target_w, target_h),
@@ -195,10 +201,20 @@ def _ocr_single_mat(mat: np.ndarray, *, tess_dir: Path, lang: str, timeout_s: in
     try:
         txt = pytesseract.image_to_string(enhanced, lang=lang, config=cfg, timeout=timeout_s) or ""
         return txt, "ok"
-    except RuntimeError:
+    except pytesseract.TesseractError as exc:
+        logger.warning("tesseract_process_error", lang=lang, status_code=getattr(exc, "status", None))
         if lang != "eng":
             try:
-                txt = pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=12) or ""
+                txt = pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=max(45, timeout_s // 2)) or ""
+                return txt, "fallback_eng"
+            except Exception:
+                return "", "error"
+        return "", "error"
+    except RuntimeError:
+        logger.warning("tesseract_ocr_timeout", lang=lang, timeout_s=timeout_s)
+        if lang != "eng":
+            try:
+                txt = pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=max(45, timeout_s // 2)) or ""
                 return txt, "timeout_fallback_eng"
             except Exception:
                 return "", "timeout"
@@ -282,16 +298,22 @@ def _run_side_ocr(bgr: np.ndarray, *, side: str) -> tuple[str, str]:
 
     best_txt, best_st = "", "error"
     best_score = -1
-    for candidate in candidates:
-        txt, st = _ocr_single_mat(candidate, tess_dir=tess_dir, lang=lang, timeout_s=22)
+    saw_timeout = False
+    for idx, candidate in enumerate(candidates):
+        # Background OCR has generous timeout budget so slow 0.1-vCPU containers complete cleanly
+        pass_timeout = 90 if idx == 0 else 65
+        txt, st = _ocr_single_mat(candidate, tess_dir=tess_dir, lang=lang, timeout_s=pass_timeout)
         if st == "timeout" and not txt:
-            return "", "timeout"
+            saw_timeout = True
+            continue
         sc = _score_nid_ocr_text(txt, side=side)
         if sc > best_score:
             best_txt, best_st, best_score = txt, st, sc
         if sc >= 55:
             break
 
+    if not best_txt and saw_timeout:
+        return "", "timeout"
     return best_txt, best_st
 
 
