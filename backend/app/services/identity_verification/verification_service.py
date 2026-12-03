@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+import weakref
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,6 +62,16 @@ SUBMISSION_CONFIRMATION_MESSAGE = (
 
 _ACTIVE_OCR_TASKS: dict[str, asyncio.Task[Any]] = {}
 _OCR_SESSION_FACTORY_OVERRIDE: async_sessionmaker[AsyncSession] | None = None
+_LOOP_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+
+def _get_ocr_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _LOOP_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _LOOP_SEMAPHORES[loop] = sem
+    return sem
 
 
 def set_ocr_session_factory(factory: async_sessionmaker[AsyncSession] | None) -> None:
@@ -173,11 +184,12 @@ async def run_ocr_job_for_draft(
             card_fmt = None
             metrics = {"decode_ms": 0, "ocr_ms": 0, "parse_ms": 0}
         else:
-            side_res = (
-                await ext.extract_front(raw_bytes)
-                if side == "front"
-                else await ext.extract_back(raw_bytes)
-            )
+            async with _get_ocr_semaphore():
+                side_res = (
+                    await ext.extract_front(raw_bytes)
+                    if side == "front"
+                    else await ext.extract_back(raw_bytes)
+                )
             result_fields = side_res.fields
             side_status = side_res.status
             side_err = side_res.error
@@ -231,14 +243,12 @@ async def run_ocr_job_for_draft(
             rec.ocr_metrics_json = json.dumps(all_metrics, ensure_ascii=False)
             await db.commit()
 
-    tasks = []
+    # Execute front then back sequentially inside the background worker so low-CPU / 512MB hosts
+    # never run two Tesseract processes concurrently and fill Front fields as soon as Front finishes.
     if "front" in sides:
-        tasks.append(process_one("front", front_bytes))
+        await process_one("front", front_bytes)
     if "back" in sides:
-        tasks.append(process_one("back", back_bytes))
-
-    if tasks:
-        await asyncio.gather(*tasks)
+        await process_one("back", back_bytes)
 
 
 def schedule_draft_ocr(

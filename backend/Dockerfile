@@ -26,6 +26,9 @@ COPY . .
 # ─── Create uploads and private identity storage directories ───────────────
 RUN mkdir -p /app/uploads /app/private_storage/identity_verification
 
+# Prevent Tesseract OpenMP thread contention on low-CPU containers (Render 0.1 vCPU / 512MB)
+ENV OMP_THREAD_LIMIT=1
+
 # ─── Non-root user for security ────────────────────────────────────────────
 RUN addgroup --system appgroup && adduser --system --ingroup appgroup appuser
 RUN chown -R appuser:appgroup /app
