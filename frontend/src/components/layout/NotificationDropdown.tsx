@@ -104,7 +104,12 @@ export function NotificationDropdown() {
       router.push("/bookings");
     } else if (n.type === "payout" || n.reference_type === "payout") {
       router.push("/payouts");
-    } else if (n.type === "security" || n.reference_type === "profile") {
+    } else if (
+      n.type === "security" ||
+      n.type === "identity_verification" ||
+      n.reference_type === "identity_verification" ||
+      n.reference_type === "profile"
+    ) {
       router.push("/verify-identity");
     } else if (n.type === "review") {
       router.push("/reviews");
@@ -130,6 +135,7 @@ export function NotificationDropdown() {
           </div>
         );
       case "security":
+      case "identity_verification":
         return (
           <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
             <ShieldCheck size={15} />

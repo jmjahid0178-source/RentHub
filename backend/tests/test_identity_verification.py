@@ -965,3 +965,155 @@ async def test_selfie_video_liveness_rejections_and_nid_preservation(api_env):
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["status"] == "MANUAL_REVIEW"
     assert r_ok.json()["has_selfie_video"] is True
+
+
+@pytest.mark.asyncio
+async def test_admin_reject_wipes_user_info_sends_email_notification_and_restarts_from_consent(api_env, monkeypatch):
+    from app.models.notification import Notification
+    from app.services.email import EmailService
+
+    client: AsyncClient = api_env["client"]
+    headers = api_env["headers"]
+    admin_headers = api_env["admin_headers"]
+    db: AsyncSession = api_env["db"]
+    customer: User = api_env["customer"]
+    customer_id = customer.id
+    customer_email = customer.email
+
+    sent_emails: list[dict[str, str]] = []
+
+    async def spy_send_reject(self, *, to_email: str, first_name: str, reason: str) -> bool:
+        sent_emails.append({"to_email": to_email, "first_name": first_name, "reason": reason})
+        return True
+
+    monkeypatch.setattr(EmailService, "send_identity_verification_rejected_email", spy_send_reject)
+
+    # Complete steps 1-4 into MANUAL_REVIEW
+    await client.post("/api/v1/identity-verification/start", headers=headers)
+    await client.post("/api/v1/identity-verification/consent", json={"consent_given": True}, headers=headers)
+    doc_res = await client.post(
+        "/api/v1/identity-verification/documents",
+        files={
+            "front_file": ("front.jpg", build_synthetic_bn_en_nid_front("0123456789"), "image/jpeg"),
+            "back_file": ("back.jpg", build_synthetic_bn_en_nid_back(), "image/jpeg"),
+        },
+        headers=headers,
+    )
+    assert doc_res.status_code == 200
+    draft_id = doc_res.json()["draft_id"]
+    await verification_service.wait_for_draft_ocr(draft_id, timeout=20.0)
+
+    await client.put(
+        "/api/v1/identity-verification/review-info",
+        json={
+            "full_name": "MD KARIM HASAN",
+            "name_en": "MD KARIM HASAN",
+            "name_bn": "করিম হাসান",
+            "nid_number": "0123456789",
+            "date_of_birth": "05 Mar 1992",
+            "father_name": "কামাল হাসান",
+            "mother_name": "আমিনা বেগম",
+            "address": "ধানমন্ডি, ঢাকা ১২০৫",
+            "blood_group": "B+",
+            "user_edited_fields": [],
+        },
+        headers=headers,
+    )
+
+    ch = (await client.post("/api/v1/identity-verification/selfie/challenge", headers=headers)).json()
+    valid_vid = build_selfie_challenge_video(
+        mode="valid", turn_direction=ch["turn_direction"], actions=ch["actions"]
+    )
+    selfie_res = await client.post(
+        "/api/v1/identity-verification/selfie",
+        files={"video": ("selfie.mp4", valid_vid, "video/mp4")},
+        data={"challenge_nonce": ch["nonce"]},
+        headers=headers,
+    )
+    assert selfie_res.status_code == 200
+
+    verif_id = (
+        await client.get("/api/v1/admin/identity-verifications?status=MANUAL_REVIEW", headers=admin_headers)
+    ).json()[0]["id"]
+
+    # Reject without reason must be denied (400)
+    empty_rej = await client.patch(
+        f"/api/v1/admin/identity-verifications/{verif_id}/review",
+        json={"action": "REJECT", "notes": "no"},
+        headers=admin_headers,
+    )
+    assert empty_rej.status_code == 400
+
+    # Reject with proper reason
+    reject_reason = "NID back address photo was glared and unreadable; please re-verify clearly."
+    rej_res = await client.patch(
+        f"/api/v1/admin/identity-verifications/{verif_id}/review",
+        json={"action": "REJECT", "notes": reject_reason},
+        headers=admin_headers,
+    )
+    assert rej_res.status_code == 200
+    assert rej_res.json()["status"] == "FAILED"
+
+    # 1. Verify email sent with exact reason
+    assert len(sent_emails) == 1
+    assert sent_emails[0]["to_email"] == customer_email
+    assert sent_emails[0]["reason"] == reject_reason
+
+    # 2. Verify in-app notification stored for dashboard popup/bell
+    notif_rows = (
+        await db.execute(select(Notification).where(Notification.user_id == customer_id))
+    ).scalars().all()
+    assert any(
+        n.type == "identity_verification" and reject_reason in n.body
+        for n in notif_rows
+    )
+
+    # 3. Verify all user submitted personal details, images, and video were wiped from DB & storage
+    await db.commit()
+    db.expire_all()
+    rec = (
+        await db.execute(
+            select(IdentityVerification).where(IdentityVerification.user_id == customer_id)
+        )
+    ).scalar_one()
+    assert rec.nid_front_image_data is None
+    assert rec.nid_back_image_data is None
+    assert rec.selfie_frames_data is None
+    assert rec.selfie_video_filename is None
+    assert rec.selfie_challenge_json is None
+    assert rec.extracted_info_json is None
+    assert rec.original_extracted_info_json is None
+    assert rec.document_number_masked is None
+    assert rec.draft_id is None
+    assert rec.consent_given is False
+    assert rec.consent_at is None
+    assert rec.decision_reason == reject_reason
+
+    # 4. Verify customer status triggers Step 1 (consent_given=False) + cannot upload docs until re-consenting
+    st_res = (await client.get("/api/v1/identity-verification/status", headers=headers)).json()
+    assert st_res["status"] == "FAILED"
+    assert st_res["consent_given"] is False
+    assert st_res["has_nid_front"] is False
+    assert st_res["has_nid_back"] is False
+    assert st_res["has_selfie_video"] is False
+    assert st_res["decision_reason"] == reject_reason
+    assert st_res["can_retry"] is True
+
+    must_reconsent = await client.post(
+        "/api/v1/identity-verification/documents",
+        files={
+            "front_file": ("front.jpg", build_synthetic_bn_en_nid_front("0123456789"), "image/jpeg"),
+            "back_file": ("back.jpg", build_synthetic_bn_en_nid_back(), "image/jpeg"),
+        },
+        headers=headers,
+    )
+    assert must_reconsent.status_code == 400
+
+    # Re-consenting starts fresh clean flow
+    reconsent = await client.post(
+        "/api/v1/identity-verification/consent",
+        json={"consent_given": True},
+        headers=headers,
+    )
+    assert reconsent.status_code == 200
+    assert reconsent.json()["consent_given"] is True

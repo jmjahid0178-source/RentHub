@@ -49,6 +49,7 @@ import { useAuthStore } from "@/features/auth/authStore";
 import { useAppStore } from "@/store/appStore";
 import { dictionaries } from "@/i18n/dictionaries";
 import { NotificationDropdown } from "@/components/layout/NotificationDropdown";
+import { VerificationRejectionPopup } from "@/features/identity-verification/components/VerificationRejectionPopup";
 
 export default function DashboardLayout({
   children,
@@ -543,6 +544,7 @@ export default function DashboardLayout({
           {/* Main Content scrollable area */}
           <main className="flex-1 overflow-y-auto bg-[#F8FAFC] p-6 lg:p-8" style={{ zoom: 0.9 } as React.CSSProperties}>
             <div className="max-w-[1400px] mx-auto">
+              {!isAdmin && <VerificationRejectionPopup />}
               {children}
             </div>
           </main>

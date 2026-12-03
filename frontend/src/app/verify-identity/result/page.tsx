@@ -195,7 +195,7 @@ function ResultContent() {
           <>
             <button
               type="button"
-              onClick={() => router.push("/verify-identity/document")}
+              onClick={() => router.push("/verify-identity")}
               className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
