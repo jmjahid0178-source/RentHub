@@ -55,6 +55,20 @@ EXTENSION_MAP = {
 
 _HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")
 
+ALLOWED_VIDEO_CONTENT_TYPES = {
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/x-m4v",
+}
+
+VIDEO_EXTENSION_MAP = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-m4v": ".mp4",
+}
+
 
 class PrivateStorageService:
     """
@@ -146,6 +160,70 @@ class PrivateStorageService:
         safe_side = "front" if side == "front" else "back"
         folder = f"draft_{Path(draft_id).name}"
         return await self.load_file(f"{folder}/{safe_side}.jpg")
+
+    def validate_video_content_type(
+        self,
+        content_type: str,
+        video_bytes: bytes | None = None,
+        filename: str | None = None,
+    ) -> tuple[bool, str]:
+        """Validate mp4/webm/mov container by MIME and binary magic header."""
+        base_mime = (content_type or "").split(";")[0].strip().lower()
+        detected = ""
+        if video_bytes and len(video_bytes) >= 12:
+            if video_bytes[:4] == b"\x1a\x45\xdf\xa3":
+                detected = "video/webm"
+            elif video_bytes[4:8] == b"ftyp":
+                detected = "video/mp4"
+        if base_mime in ALLOWED_VIDEO_CONTENT_TYPES:
+            return True, detected or base_mime
+        if detected:
+            return True, detected
+        if filename:
+            low = filename.lower()
+            if low.endswith(".webm"):
+                return True, "video/webm"
+            if low.endswith((".mp4", ".m4v")):
+                return True, "video/mp4"
+            if low.endswith(".mov"):
+                return True, "video/quicktime"
+        return False, ""
+
+    def validate_video_size(self, video_bytes: bytes, max_mb: int = 25) -> bool:
+        return 1024 <= len(video_bytes) <= max_mb * 1024 * 1024
+
+    async def save_selfie_video(
+        self,
+        user_id: str,
+        nonce: str,
+        video_bytes: bytes,
+        mime_type: str,
+    ) -> str:
+        """Persist verified live selfie video strictly inside private storage."""
+        base_mime = (mime_type or "video/mp4").split(";")[0].strip().lower()
+        ext = VIDEO_EXTENSION_MAP.get(base_mime, ".mp4")
+        safe_user = Path(str(user_id)).name
+        safe_nonce = re_clean_alnum(nonce)[:24] or uuid.uuid4().hex[:12]
+        folder = "selfie_videos"
+        target_dir = self._session_dir(folder)
+        filename = f"{safe_user}_{safe_nonce}{ext}"
+        file_path = target_dir / filename
+        async with aiofiles.open(file_path, "wb") as f:
+            await f.write(video_bytes)
+        try:
+            os.chmod(file_path, 0o600)
+        except OSError:
+            pass
+        return f"{folder}/{filename}"
+
+    def resolve_private_file_path(self, relative_key: str) -> Path | None:
+        try:
+            p = self._safe_resolve(relative_key)
+        except ValueError:
+            return None
+        if not p.exists() or not p.is_file():
+            return None
+        return p
 
     async def load_file(self, relative_key: str) -> bytes | None:
         """Load transient evidence bytes by relative storage key."""
@@ -259,3 +337,7 @@ class PrivateStorageService:
 
 def get_private_storage() -> PrivateStorageService:
     return PrivateStorageService()
+
+
+def re_clean_alnum(value: str) -> str:
+    return "".join(ch for ch in (value or "") if ch.isalnum() or ch in ("_", "-"))

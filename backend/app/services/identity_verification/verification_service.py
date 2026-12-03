@@ -37,6 +37,7 @@ from app.models.user import User
 from app.repositories.identity_verification import IdentityVerificationRepository
 from app.repositories.user import UserRepository
 from app.services.identity_verification.face_detection import decode_image_bgr
+from app.services.identity_verification.liveness import get_liveness_service
 from app.services.identity_verification.nid_extractor import (
     NIDExtractionService,
     data_uri_to_bytes,
@@ -697,11 +698,8 @@ class IdentityVerificationService:
     ) -> dict[str, Any]:
         return await self.save_draft_fields(user, payload, confirm=True)
 
-    async def process_face_video_frames(
-        self,
-        user: User,
-        frames: list[tuple[str, bytes]],
-    ) -> dict[str, Any]:
+    async def issue_selfie_challenge(self, user: User) -> dict[str, Any]:
+        """Issue a fresh randomized blink+turn challenge bound to the signed-in user & NID draft."""
         record = await self.get_or_create_record(user)
 
         if record.status == VerificationStatus.VERIFIED.value:
@@ -720,40 +718,138 @@ class IdentityVerificationService:
         if not extracted.get("user_confirmed"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please recheck and confirm your NID information before submitting face captures.",
+                detail="Please recheck and confirm your NID information before starting video capture.",
             )
 
-        if len(frames) < 2:
+        liveness = get_liveness_service()
+        challenge = liveness.generate_video_challenge(
+            user_id=user.id,
+            draft_id=record.draft_id,
+        )
+        record.liveness_challenge_nonce = challenge["nonce"]
+        record.liveness_challenge_type = "+".join(challenge["actions"])
+        record.selfie_challenge_json = json.dumps(challenge, ensure_ascii=False)
+        await self.db.flush()
+
+        return {
+            "nonce": challenge["nonce"],
+            "draft_id": challenge["draft_id"],
+            "turn_direction": challenge["turn_direction"],
+            "actions": challenge["actions"],
+            "steps": challenge["steps"],
+            "issued_at": challenge["issued_at"],
+            "expires_at": challenge["expires_at"],
+        }
+
+    async def process_selfie_video(
+        self,
+        user: User,
+        *,
+        video_bytes: bytes,
+        content_type: str,
+        filename: str | None,
+        challenge_nonce: str,
+    ) -> dict[str, Any]:
+        """
+        Evaluate continuous selfie video on the backend using locally hosted landmarks,
+        store private clip + timestamps on pass, or raise specific retry error preserving NID state.
+        """
+        record = await self.get_or_create_record(user)
+
+        if record.status == VerificationStatus.VERIFIED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Identity is already verified.",
+            )
+
+        if not record.nid_front_image_data or not record.nid_back_image_data:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please complete the guided camera capture (at least 2 expression frames required).",
+                detail="Please upload both NID front and back images first.",
             )
 
+        extracted = _parse_json_dict(record.extracted_info_json)
+        if not extracted.get("user_confirmed"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please recheck and confirm your NID information before submitting selfie video.",
+            )
+
+        if not challenge_nonce or not record.selfie_challenge_json:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No active selfie challenge found. Please start a fresh recording.",
+            )
+
+        expected_challenge = _parse_json_dict(record.selfie_challenge_json)
+        if expected_challenge.get("nonce") != challenge_nonce:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selfie challenge token is stale or invalid. Please record a fresh video.",
+            )
+
+        ok_type, resolved_mime = self.storage.validate_video_content_type(
+            content_type, video_bytes=video_bytes, filename=filename
+        )
+        if not ok_type:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported selfie video format. Please record using the camera prompt.",
+            )
+
+        if not self.storage.validate_video_size(video_bytes):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Recorded selfie video is empty or too large (max 25 MB). Please retake.",
+            )
+
+        liveness = get_liveness_service()
+        eval_res = await liveness.evaluate_selfie_video(
+            video_bytes=video_bytes,
+            mime_type=resolved_mime or content_type,
+            expected_challenge=expected_challenge,
+            user_id=user.id,
+        )
+        if not eval_res.passed:
+            # Preserve NID uploads and confirmed OCR fields cleanly so retry works seamlessly
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=eval_res.error or "Selfie verification could not confirm both turn and blink. Please retry.",
+            )
+
+        # Clean up any prior video clip for this user
+        if record.selfie_video_filename:
+            await self.storage.delete_file(record.selfie_video_filename)
+
+        video_key = await self.storage.save_selfie_video(
+            str(user.id),
+            challenge_nonce,
+            video_bytes,
+            resolved_mime or "video/mp4",
+        )
+
+        # Store representative keyframe thumbnails alongside playable private video
         encoded_frames: list[dict[str, str]] = []
-        for idx, (label, raw) in enumerate(frames[:8]):
-            if not self.storage.validate_file_size(raw):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Captured camera frame exceeds size limit.",
-                )
-            bgr = decode_image_bgr(raw)
-            if bgr is None:
-                continue
-            jpeg_bytes = encode_bgr_to_jpeg_bytes(bgr, max_dim=640, quality=78)
+        for lbl, jpg_bytes in eval_res.key_frames:
             encoded_frames.append(
                 {
-                    "label": (label or f"Step {idx + 1}").strip()[:60],
-                    "image": jpeg_bytes_to_data_uri(jpeg_bytes),
+                    "label": lbl,
+                    "image": jpeg_bytes_to_data_uri(jpg_bytes),
                 }
             )
 
-        if not encoded_frames:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Could not decode captured face images. Please retake using your camera.",
-            )
+        challenge_record = {
+            **expected_challenge,
+            "completed_at": _utcnow().isoformat(),
+            "evaluation": eval_res.metrics,
+        }
 
+        record.selfie_video_filename = video_key
+        record.selfie_video_mime = resolved_mime or "video/mp4"
+        record.selfie_challenge_json = json.dumps(challenge_record, ensure_ascii=False)
         record.selfie_frames_data = json.dumps(encoded_frames, ensure_ascii=False)
+        record.liveness_score = eval_res.confidence
+        record.liveness_challenge_nonce = None  # consume nonce (single-use)
         record.attempt_count += 1
         record.status = VerificationStatus.MANUAL_REVIEW.value
         record.id_photo_matched = False
@@ -766,18 +862,31 @@ class IdentityVerificationService:
         await self.db.flush()
 
         logger.info(
-            "manual_verification_submitted",
+            "manual_selfie_video_submitted",
             user_id=str(user.id),
-            frames_count=len(encoded_frames),
+            duration_ms=eval_res.metrics.get("duration_ms"),
+            frames_tracked=eval_res.metrics.get("frames_tracked"),
         )
 
         return {
             "status": VerificationStatus.MANUAL_REVIEW.value,
             "frames_saved": len(encoded_frames),
+            "has_selfie_video": True,
             "verification_outcome": record.verification_outcome,
             "verification_version": record.verification_version,
             "message": SUBMISSION_CONFIRMATION_MESSAGE,
         }
+
+    async def process_face_video_frames(
+        self,
+        user: User,
+        frames: list[tuple[str, bytes]],
+    ) -> dict[str, Any]:
+        """Deprecated snapshot endpoint guard — requires continuous video capture with challenge nonce."""
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please complete the continuous video selfie challenge rather than static snapshots.",
+        )
 
     async def complete_verification(self, user: User) -> dict[str, Any]:
         record = await self.get_or_create_record(user)
@@ -809,6 +918,7 @@ class IdentityVerificationService:
             "has_nid_front": bool(record.nid_front_image_data),
             "has_nid_back": bool(record.nid_back_image_data),
             "face_frames_count": len(frames),
+            "has_selfie_video": bool(record.selfie_video_filename),
             "id_photo_matched": bool(record.id_photo_matched),
             "verification_outcome": record.verification_outcome,
             "decision_reason": record.decision_reason,
@@ -872,6 +982,9 @@ class IdentityVerificationService:
             record.nid_front_image_data = None
             record.nid_back_image_data = None
             record.selfie_frames_data = None
+            record.selfie_video_filename = None
+            record.selfie_video_mime = None
+            record.selfie_challenge_json = None
             record.decision_reason = (
                 clean_notes
                 or "An admin requested a new verification capture. Please re-upload your NID front & back and live face sequence."

@@ -69,6 +69,9 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     nid_front_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     nid_back_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     selfie_frames_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    selfie_video_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    selfie_video_mime: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    selfie_challenge_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     original_extracted_info_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_info_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 

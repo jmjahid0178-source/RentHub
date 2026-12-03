@@ -1,16 +1,15 @@
 "use client";
 
 /**
- * useFaceLandmarks — Browser-side face landmark detection using MediaPipe Face Mesh.
+ * useFaceLandmarks — Immediate Browser-Side Guidance Only (MediaPipe Face Mesh).
  *
- * Detects:
- * - Blink: Eye Aspect Ratio (EAR) of left/right eyes
- * - Head turn left/right: Nose tip X position relative to face bounding box
- * - Look up: Nose tip Y position
+ * SECURITY NOTE:
+ * Browser detections provide live visual cues only (e.g. face centered, head turned).
+ * They are NEVER transmitted or accepted as verification proof; the backend runs
+ * independent landmark verification on the uploaded continuous video file.
  */
 
 import { useRef, useState, useCallback, useEffect } from "react";
-import type { ChallengeTypeValue } from "../types";
 
 interface LandmarkPoint {
   x: number;
@@ -21,207 +20,152 @@ interface LandmarkPoint {
 const LEFT_EYE_INDICES = [159, 145, 133, 160, 144, 153];
 const RIGHT_EYE_INDICES = [386, 374, 362, 387, 373, 380];
 const NOSE_TIP = 1;
-const LEFT_FACE = 234;
-const RIGHT_FACE = 454;
-const UPPER_LIP = 13;
+const RIGHT_CHEEK = 234;
+const LEFT_CHEEK = 454;
 
 function eyeAspectRatio(landmarks: LandmarkPoint[], indices: number[]): number {
   const [p1, p2, p3, p4, p5, p6] = indices.map((i) => landmarks[i]);
   if (!p1 || !p2 || !p3 || !p4 || !p5 || !p6) return 0.3;
-  const vertical1 = Math.sqrt((p2.x - p6.x) ** 2 + (p2.y - p6.y) ** 2);
-  const vertical2 = Math.sqrt((p3.x - p5.x) ** 2 + (p3.y - p5.y) ** 2);
-  const horizontal = Math.sqrt((p1.x - p4.x) ** 2 + (p1.y - p4.y) ** 2);
-  return (vertical1 + vertical2) / (2 * horizontal);
+  const v1 = Math.hypot(p2.x - p6.x, p2.y - p6.y);
+  const v2 = Math.hypot(p3.x - p5.x, p3.y - p5.y);
+  const h = Math.max(0.001, Math.hypot(p1.x - p4.x, p1.y - p4.y));
+  return (v1 + v2) / (2 * h);
 }
 
-export interface ChallengeDetectionResult {
-  completed: boolean;
-  challengePassed: boolean;
-  progress: number; // 0.0 - 1.0
-  instruction: string;
+export interface FaceGuidanceState {
   faceDetected: boolean;
+  cueDetected: boolean;
+  hint: string;
 }
 
 export function useFaceLandmarks(
   videoRef: React.RefObject<HTMLVideoElement | null>,
-  challengeType: ChallengeTypeValue | null
+  activeStepCode: string | null
 ) {
-  const [result, setResult] = useState<ChallengeDetectionResult>({
-    completed: false,
-    challengePassed: false,
-    progress: 0,
-    instruction: challengeType ? getInstruction(challengeType) : "",
+  const [guidance, setGuidance] = useState<FaceGuidanceState>({
     faceDetected: false,
+    cueDetected: false,
+    hint: "",
   });
-  const faceMeshRef = useRef<any>(null);
+
+  const faceMeshRef = useRef<{
+    send: (input: { image: HTMLVideoElement }) => Promise<void>;
+    close?: () => Promise<void>;
+  } | null>(null);
   const animFrameRef = useRef<number>(0);
-  const isRunningRef = useRef<boolean>(false);
-  const challengeCompletedRef = useRef(false);
+  const runningRef = useRef(false);
+  const activeStepRef = useRef<string | null>(activeStepCode);
 
-  // ── Load MediaPipe ─────────────────────────────────────────────────────
   useEffect(() => {
-    if (!challengeType) return;
+    activeStepRef.current = activeStepCode;
+    setGuidance((prev) => ({ ...prev, cueDetected: false, hint: "" }));
+  }, [activeStepCode]);
 
+  useEffect(() => {
     let cancelled = false;
 
-    async function loadFaceMesh() {
+    async function initFaceMesh() {
       try {
         const { FaceMesh } = await import("@mediapipe/face_mesh");
         if (cancelled) return;
 
-        const faceMesh = new FaceMesh({
+        const mesh = new FaceMesh({
           locateFile: (file: string) => `/mediapipe/face_mesh/${file}`,
         });
-
-        faceMesh.setOptions({
+        mesh.setOptions({
           maxNumFaces: 1,
           refineLandmarks: true,
           minDetectionConfidence: 0.5,
           minTrackingConfidence: 0.5,
         });
 
-        faceMesh.onResults((results: { multiFaceLandmarks?: LandmarkPoint[][] }) => {
-          if (challengeCompletedRef.current) return;
-
-          const landmarks = results.multiFaceLandmarks?.[0];
-          if (!landmarks || landmarks.length === 0) {
-            setResult((prev) => ({
-              ...prev,
-              completed: false,
-              challengePassed: false,
-              progress: 0,
-              instruction: challengeType ? getInstruction(challengeType) : "",
-              faceDetected: false,
-            }));
+        mesh.onResults((results: { multiFaceLandmarks?: LandmarkPoint[][] }) => {
+          const faces = results.multiFaceLandmarks ?? [];
+          if (faces.length === 0) {
+            setGuidance({ faceDetected: false, cueDetected: false, hint: "Center your face in the frame" });
             return;
           }
+          const lm = faces[0];
+          const step = activeStepRef.current;
+          let cue = false;
+          let hint = "Face centered";
 
-          if (challengeType) {
-            const detection = detectChallenge(landmarks, challengeType);
-            if (detection.completed) {
-              challengeCompletedRef.current = true;
+          if (step === "BLINK") {
+            const ear =
+              (eyeAspectRatio(lm, LEFT_EYE_INDICES) + eyeAspectRatio(lm, RIGHT_EYE_INDICES)) / 2;
+            cue = ear < 0.22;
+            hint = cue ? "Blink detected" : "Blink slowly now";
+          } else if (step === "TURN_LEFT" || step === "TURN_RIGHT") {
+            const nose = lm[NOSE_TIP];
+            const rc = lm[RIGHT_CHEEK];
+            const lc = lm[LEFT_CHEEK];
+            if (nose && rc && lc) {
+              const span = Math.max(0.01, lc.x - rc.x);
+              const noseNorm = (nose.x - rc.x) / span; // 0.5 = center, >0.60 = LEFT, <0.40 = RIGHT
+              if (step === "TURN_LEFT") {
+                cue = noseNorm > 0.6;
+                hint = cue ? "Left turn seen — return to center" : "Turn slowly left";
+              } else {
+                cue = noseNorm < 0.4;
+                hint = cue ? "Right turn seen — return to center" : "Turn slowly right";
+              }
             }
-            setResult({
-              ...detection,
-              challengePassed: detection.completed,
-              faceDetected: true,
-            });
+          } else if (step === "LOOK_STRAIGHT") {
+            const nose = lm[NOSE_TIP];
+            const rc = lm[RIGHT_CHEEK];
+            const lc = lm[LEFT_CHEEK];
+            if (nose && rc && lc) {
+              const span = Math.max(0.01, lc.x - rc.x);
+              const noseNorm = (nose.x - rc.x) / span;
+              cue = Math.abs(noseNorm - 0.5) < 0.12;
+              hint = cue ? "Holding straight look…" : "Look straight at the camera";
+            }
           }
+
+          setGuidance({ faceDetected: true, cueDetected: cue, hint });
         });
 
-        faceMeshRef.current = faceMesh;
-      } catch (err) {
-        console.warn("MediaPipe FaceMesh could not be loaded, manual capture is available:", err);
+        faceMeshRef.current = mesh;
+      } catch {
+        // Optional UI guidance — camera recording continues even without WebGL/WASM
       }
     }
 
-    loadFaceMesh().catch(() => {});
+    initFaceMesh().catch(() => {});
 
     return () => {
       cancelled = true;
+      runningRef.current = false;
       cancelAnimationFrame(animFrameRef.current);
+      faceMeshRef.current?.close?.().catch(() => {});
+      faceMeshRef.current = null;
     };
-  }, [challengeType]);
+  }, []);
 
-  // ── Detection loop ─────────────────────────────────────────────────────
-  const startDetection = useCallback(() => {
-    challengeCompletedRef.current = false;
-    isRunningRef.current = true;
-
-    async function loop() {
-      if (!isRunningRef.current) return;
-      const faceMesh = faceMeshRef.current;
+  const startGuidance = useCallback(() => {
+    runningRef.current = true;
+    const tick = async () => {
+      if (!runningRef.current) return;
+      const mesh = faceMeshRef.current;
       const video = videoRef.current;
-      if (faceMesh?.send && video && video.readyState >= 2) {
+      if (mesh && video && video.readyState >= 2) {
         try {
-          await faceMesh.send({ image: video });
+          await mesh.send({ image: video });
         } catch {
-          // ignore frame errors
+          // ignore transient frame error
         }
       }
-      if (isRunningRef.current) {
-        animFrameRef.current = requestAnimationFrame(loop);
+      if (runningRef.current) {
+        animFrameRef.current = requestAnimationFrame(tick);
       }
-    }
-    animFrameRef.current = requestAnimationFrame(loop);
+    };
+    animFrameRef.current = requestAnimationFrame(tick);
   }, [videoRef]);
 
-  const stopDetection = useCallback(() => {
-    isRunningRef.current = false;
+  const stopGuidance = useCallback(() => {
+    runningRef.current = false;
     cancelAnimationFrame(animFrameRef.current);
   }, []);
 
-  return { result, startDetection, stopDetection };
-}
-
-// ── Challenge detection logic ──────────────────────────────────────────────
-
-function getInstruction(challenge: ChallengeTypeValue): string {
-  const map: Record<ChallengeTypeValue, string> = {
-    BLINK: "Please blink slowly into the camera",
-    TURN_LEFT: "Please turn your head slowly to the left",
-    TURN_RIGHT: "Please turn your head slowly to the right",
-    LOOK_UP: "Please tilt your head slightly upward",
-  };
-  return map[challenge] || "Look directly into the camera and take a photo";
-}
-
-function detectChallenge(
-  landmarks: LandmarkPoint[],
-  challenge: ChallengeTypeValue
-): Omit<ChallengeDetectionResult, "faceDetected" | "challengePassed"> {
-  const instruction = getInstruction(challenge);
-
-  if (challenge === "BLINK") {
-    const leftEar = eyeAspectRatio(landmarks, LEFT_EYE_INDICES);
-    const rightEar = eyeAspectRatio(landmarks, RIGHT_EYE_INDICES);
-    const ear = (leftEar + rightEar) / 2;
-    const BLINK_THRESHOLD = 0.22;
-    const completed = ear < BLINK_THRESHOLD;
-    return { completed, progress: completed ? 1.0 : Math.min(1.0, (0.3 - ear) / 0.08), instruction };
-  }
-
-  if (challenge === "TURN_LEFT" || challenge === "TURN_RIGHT") {
-    const nose = landmarks[NOSE_TIP];
-    const leftFace = landmarks[LEFT_FACE];
-    const rightFace = landmarks[RIGHT_FACE];
-    if (!nose || !leftFace || !rightFace) {
-      return { completed: false, progress: 0, instruction };
-    }
-    const faceWidth = rightFace.x - leftFace.x;
-    const noseNorm = faceWidth > 0 ? (nose.x - leftFace.x) / faceWidth : 0.5;
-    const TURN_THRESHOLD = 0.12;
-    let completed = false;
-    let progress = 0;
-
-    if (challenge === "TURN_LEFT") {
-      const shift = 0.5 - noseNorm;
-      completed = shift > TURN_THRESHOLD;
-      progress = Math.min(1.0, Math.max(0, shift / TURN_THRESHOLD));
-    } else {
-      const shift = noseNorm - 0.5;
-      completed = shift > TURN_THRESHOLD;
-      progress = Math.min(1.0, Math.max(0, shift / TURN_THRESHOLD));
-    }
-
-    return { completed, progress, instruction };
-  }
-
-  if (challenge === "LOOK_UP") {
-    const nose = landmarks[NOSE_TIP];
-    const lip = landmarks[UPPER_LIP];
-    if (!nose || !lip) {
-      return { completed: false, progress: 0, instruction };
-    }
-    const verticalShift = lip.y - nose.y;
-    const LOOK_UP_THRESHOLD = 0.12;
-    const completed = verticalShift > LOOK_UP_THRESHOLD;
-    return {
-      completed,
-      progress: Math.min(1.0, Math.max(0, verticalShift / LOOK_UP_THRESHOLD)),
-      instruction,
-    };
-  }
-
-  return { completed: false, progress: 0, instruction };
+  return { guidance, startGuidance, stopGuidance };
 }

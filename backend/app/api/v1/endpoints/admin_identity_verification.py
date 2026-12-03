@@ -13,7 +13,8 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,7 @@ from app.core.exceptions import NotFoundException
 from app.database.session import get_db
 from app.models.identity_verification import IdentityVerification
 from app.models.user import User
+from app.services.identity_verification.private_storage import get_private_storage
 from app.services.identity_verification.verification_service import (
     IdentityVerificationService,
 )
@@ -95,6 +97,7 @@ async def list_verifications(
                 "has_nid_front": bool(r.nid_front_image_data),
                 "has_nid_back": bool(r.nid_back_image_data),
                 "face_frames_count": len(frames),
+                "has_selfie_video": bool(r.selfie_video_filename),
                 "verification_outcome": r.verification_outcome,
                 "verification_version": r.verification_version,
                 "consent_given": r.consent_given,
@@ -129,6 +132,7 @@ async def get_verification_detail(
     info = _parse_json_dict(record.extracted_info_json)
     orig_info = _parse_json_dict(record.original_extracted_info_json)
     ocr_metrics = _parse_json_dict(record.ocr_metrics_json)
+    selfie_challenge = _parse_json_dict(record.selfie_challenge_json)
     frames = _parse_json_list(record.selfie_frames_data)
 
     return {
@@ -149,6 +153,9 @@ async def get_verification_detail(
         "nid_front_image": record.nid_front_image_data,
         "nid_back_image": record.nid_back_image_data,
         "face_capture_frames": frames,
+        "has_selfie_video": bool(record.selfie_video_filename),
+        "selfie_video_mime": record.selfie_video_mime,
+        "selfie_challenge": selfie_challenge,
         "verification_outcome": record.verification_outcome,
         "decision_reason": record.decision_reason,
         "verification_method": record.verification_method,
@@ -162,6 +169,62 @@ async def get_verification_detail(
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
     }
+
+
+@router.get("/{verification_id}/selfie-video", status_code=200)
+async def stream_selfie_video(
+    verification_id: uuid.UUID,
+    range_header: str | None = Header(None, alias="Range"),
+    _: User = Depends(require_role("admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stream the privately stored verification selfie video (supports HTTP Range for Safari/iOS)."""
+    stmt = select(IdentityVerification).where(IdentityVerification.id == verification_id)
+    result = await db.execute(stmt)
+    record = result.scalar_one_or_none()
+    if not record or not record.selfie_video_filename:
+        raise NotFoundException("SelfieVideo", verification_id)
+
+    storage = get_private_storage()
+    file_path = storage.resolve_private_file_path(record.selfie_video_filename)
+    if file_path is None:
+        raise NotFoundException("SelfieVideo", verification_id)
+
+    data = file_path.read_bytes()
+    total = len(data)
+    media_type = record.selfie_video_mime or "video/mp4"
+    common_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+    }
+
+    if range_header and range_header.lower().startswith("bytes="):
+        spec = range_header.split("=", 1)[1].strip()
+        start_str, _, end_str = spec.partition("-")
+        try:
+            start = int(start_str) if start_str else 0
+            end = int(end_str) if end_str else total - 1
+        except ValueError:
+            start, end = 0, total - 1
+        start = max(0, min(start, total - 1))
+        end = max(start, min(end, total - 1))
+        chunk = data[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=media_type,
+            headers={
+                **common_headers,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=media_type,
+        headers=common_headers,
+    )
 
 
 @router.patch("/{verification_id}/review", status_code=200)
