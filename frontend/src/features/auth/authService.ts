@@ -5,7 +5,7 @@
  * The Zustand store calls these functions and updates state accordingly.
  */
 
-import apiClient, { apiPost } from "@/lib/axios";
+import apiClient, { apiGet, apiPost } from "@/lib/axios";
 import type { ApiSuccessResponse, LoginCredentials, RegisterData, User } from "@/types";
 
 export interface TokenResponse {
@@ -21,12 +21,18 @@ export interface LoginResponse {
 
 export interface GoogleAuthPayload {
   credential?: string;
+  access_token?: string;
   email?: string;
   first_name?: string;
   last_name?: string;
   avatar_url?: string;
   google_id?: string;
   role?: "customer" | "owner";
+}
+
+export interface GoogleConfigResponse {
+  client_id: string;
+  enabled: boolean;
 }
 
 export interface FacebookAuthPayload {
@@ -40,6 +46,14 @@ export interface FacebookAuthPayload {
 }
 
 const AuthService = {
+  /**
+   * Fetch public Google OAuth configuration from backend.
+   */
+  getGoogleConfig: async (): Promise<GoogleConfigResponse> => {
+    const response = await apiGet<ApiSuccessResponse<GoogleConfigResponse>>("/auth/google/config");
+    return response.data!;
+  },
+
   /**
    * Login or register seamlessly using Google account.
    */

@@ -89,6 +89,7 @@ class RefreshTokenRequest(BaseModel):
 class GoogleAuthRequest(BaseModel):
     """Payload for Google OAuth login/signup."""
     credential: str | None = None
+    access_token: str | None = None
     email: EmailStr | None = None
     first_name: str | None = None
     last_name: str | None = None
