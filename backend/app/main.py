@@ -96,13 +96,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS nid_front_image_data TEXT",
                     "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS nid_back_image_data TEXT",
                     "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS selfie_frames_data TEXT",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS original_extracted_info_json TEXT",
                     "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS extracted_info_json TEXT",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS draft_id VARCHAR(64)",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS front_ocr_status VARCHAR(20) NOT NULL DEFAULT 'NOT_STARTED'",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS back_ocr_status VARCHAR(20) NOT NULL DEFAULT 'NOT_STARTED'",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS front_ocr_error TEXT",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS back_ocr_error TEXT",
+                    "ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS ocr_metrics_json TEXT",
                     "ALTER TABLE identity_verifications ALTER COLUMN document_type TYPE VARCHAR(40)",
                     "ALTER TABLE identity_verifications ALTER COLUMN verification_method TYPE VARCHAR(60)",
                     "ALTER TABLE identity_verifications ALTER COLUMN verification_version TYPE VARCHAR(20)",
                 ):
                     await conn.execute(text(ddl))
         logger.info("database_schema_synced")
+        from app.services.identity_verification.verification_service import (
+            recover_pending_ocr_drafts,
+        )
+
+        await recover_pending_ocr_drafts()
     except Exception as exc:
         logger.warning("database_schema_sync_warning", error=str(exc))
 

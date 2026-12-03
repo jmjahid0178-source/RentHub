@@ -38,7 +38,8 @@ function EntryContent() {
         if (!res.consent_given) {
           router.replace(`/verify-identity/consent${qs}`);
         } else if (res.has_nid_front && res.has_nid_back && !res.extracted_info?.user_confirmed) {
-          router.replace("/verify-identity/review-info");
+          const draftQs = res.draft_id ? `?draft_id=${encodeURIComponent(res.draft_id)}` : "";
+          router.replace(`/verify-identity/review-info${draftQs}`);
         } else if (res.has_nid_front && res.has_nid_back && res.extracted_info?.user_confirmed) {
           router.replace("/verify-identity/selfie");
         } else {

@@ -7,11 +7,17 @@ import type { ExtractedNIDInfo } from "../types";
 
 export interface VerificationStatus {
   status: string;
+  draft_id: string | null;
+  front_ocr_status: string;
+  back_ocr_status: string;
+  front_ocr_error: string | null;
+  back_ocr_error: string | null;
   attempt_count: number;
   card_format: string | null;
   document_type: string | null;
   document_number_masked: string | null;
   extracted_info: Partial<ExtractedNIDInfo>;
+  original_extracted_info: Partial<ExtractedNIDInfo>;
   has_nid_front: boolean;
   has_nid_back: boolean;
   face_frames_count: number;
@@ -36,10 +42,29 @@ export interface VerificationStartResult {
 
 export interface DocumentsUploadResult {
   status: string;
+  draft_id: string;
+  front_ocr_status: string;
+  back_ocr_status: string;
   extracted_info: ExtractedNIDInfo;
   card_format: string | null;
   document_number_masked: string | null;
   message: string;
+}
+
+export interface DraftStatusResult {
+  draft_id: string;
+  status: string;
+  front_ocr_status: string;
+  back_ocr_status: string;
+  front_ocr_error: string | null;
+  back_ocr_error: string | null;
+  extracted_info: Partial<ExtractedNIDInfo>;
+  original_extracted_info: Partial<ExtractedNIDInfo>;
+  card_format: string | null;
+  document_number_masked: string | null;
+  nid_front_image: string | null;
+  nid_back_image: string | null;
+  ocr_metrics: Record<string, unknown>;
 }
 
 export interface InfoConfirmResult {
@@ -82,7 +107,7 @@ export const identityVerificationApi = {
     return res.data;
   },
 
-  /** Step 2: Upload NID Front + Back images & retrieve OCR-extracted fields */
+  /** Step 2: Upload NID Front + Back images & return draft_id immediately */
   uploadDocuments: async (
     frontFile: File,
     backFile: File
@@ -94,6 +119,44 @@ export const identityVerificationApi = {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 120_000,
     });
+    return res.data;
+  },
+
+  /** Poll background OCR draft status, extracted fields & private card previews */
+  getDraft: async (draftId: string): Promise<DraftStatusResult> => {
+    const res = await apiClient.get(`${BASE}/drafts/${encodeURIComponent(draftId)}`);
+    return res.data;
+  },
+
+  /** Retry OCR for front, back, or both sides, with optional 90°/180°/270° rotation */
+  retryDraftOcr: async (
+    draftId: string,
+    opts?: {
+      side?: "front" | "back" | "all";
+      rotate_front_deg?: number;
+      rotate_back_deg?: number;
+    }
+  ): Promise<DraftStatusResult> => {
+    const res = await apiClient.post(
+      `${BASE}/drafts/${encodeURIComponent(draftId)}/retry-ocr`,
+      {
+        side: opts?.side ?? "all",
+        rotate_front_deg: opts?.rotate_front_deg ?? 0,
+        rotate_back_deg: opts?.rotate_back_deg ?? 0,
+      }
+    );
+    return res.data;
+  },
+
+  /** Auto-save partial manual edits to draft while OCR is still running or paused */
+  saveDraftFields: async (
+    draftId: string,
+    info: ExtractedNIDInfo
+  ): Promise<InfoConfirmResult> => {
+    const res = await apiClient.put(
+      `${BASE}/drafts/${encodeURIComponent(draftId)}/fields`,
+      info
+    );
     return res.data;
   },
 

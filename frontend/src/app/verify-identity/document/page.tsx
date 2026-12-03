@@ -9,6 +9,7 @@ import {
   AlertCircle,
   Loader2,
   CreditCard,
+  RotateCw,
 } from "lucide-react";
 import {
   identityVerificationApi,
@@ -39,10 +40,13 @@ function isHeicFile(file: File): boolean {
 }
 
 /**
- * Downscale any browser-decodable Blob to max 1400px JPEG so uploads are ~200KB
+ * Downscale any browser-decodable Blob to max 1600px JPEG so uploads are ~200KB
  * and preview cleanly in every browser.
  */
-async function compressBlobToJpeg(blob: Blob, originalName: string): Promise<{ file: File; previewUrl: string }> {
+async function compressBlobToJpeg(
+  blob: Blob,
+  originalName: string
+): Promise<{ file: File; previewUrl: string }> {
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -53,9 +57,10 @@ async function compressBlobToJpeg(blob: Blob, originalName: string): Promise<{ f
     });
 
     const maxDim = 1600;
-    const scale = Math.max(img.naturalWidth, img.naturalHeight) > maxDim
-      ? maxDim / Math.max(img.naturalWidth, img.naturalHeight)
-      : 1;
+    const scale =
+      Math.max(img.naturalWidth, img.naturalHeight) > maxDim
+        ? maxDim / Math.max(img.naturalWidth, img.naturalHeight)
+        : 1;
     const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
     const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
 
@@ -97,6 +102,51 @@ async function compressBlobToJpeg(blob: Blob, originalName: string): Promise<{ f
 }
 
 /**
+ * Rotate a browser-decodable File 90° clockwise on canvas.
+ */
+async function rotateFileClockwise90(
+  file: File
+): Promise<{ file: File; previewUrl: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Rotate decode failed"));
+      el.src = objectUrl;
+    });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalHeight;
+    canvas.height = img.naturalWidth;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return { file, previewUrl: objectUrl };
+    }
+
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+
+    const rotatedBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.9)
+    );
+    URL.revokeObjectURL(objectUrl);
+    if (!rotatedBlob) {
+      return { file, previewUrl: URL.createObjectURL(file) };
+    }
+    const cleanName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+    return {
+      file: new File([rotatedBlob], cleanName, { type: "image/jpeg" }),
+      previewUrl: URL.createObjectURL(rotatedBlob),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+/**
  * Convert HEIC/HEIF to JPEG in-browser via heic2any for universal preview + fast upload.
  * Falls back to uploading the raw HEIC file (decoded by backend pillow-heif) if conversion fails.
  */
@@ -120,14 +170,18 @@ async function prepareImageForUpload(
       });
       workingBlob = Array.isArray(converted) ? converted[0] : converted;
     } catch {
-      // Fallback: let Safari render if native, otherwise show HEIC ready box and decode on backend
       const readerUrl = await new Promise<string | null>((resolve) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onload = () =>
+          resolve(typeof reader.result === "string" ? reader.result : null);
         reader.onerror = () => resolve(null);
         reader.readAsDataURL(rawFile);
       });
-      return { file: rawFile, previewUrl: readerUrl, previewUnsupported: false };
+      return {
+        file: rawFile,
+        previewUrl: readerUrl,
+        previewUnsupported: readerUrl === null,
+      };
     }
   }
 
@@ -155,6 +209,7 @@ interface SideSlotProps {
   previewUnsupported: boolean;
   preparing: boolean;
   onSelect: (file: File) => void;
+  onRotate: () => void;
   onReset: () => void;
   onPreviewError: () => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
@@ -170,6 +225,7 @@ function NIDSideCard({
   previewUnsupported,
   preparing,
   onSelect,
+  onRotate,
   onReset,
   onPreviewError,
   inputRef,
@@ -198,7 +254,7 @@ function NIDSideCard({
             Converting &amp; preparing image preview...
           </p>
         </div>
-      ) : !file || !previewUrl ? (
+      ) : !file || (!previewUrl && !previewUnsupported) ? (
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -216,14 +272,14 @@ function NIDSideCard({
         </button>
       ) : (
         <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-900/5">
-          {previewUnsupported ? (
+          {previewUnsupported || !previewUrl ? (
             <div className="py-10 px-4 flex flex-col items-center justify-center text-center gap-2 bg-slate-50 min-h-[150px]">
               <FileText className="w-7 h-7 text-indigo-600" />
               <p className="text-xs font-semibold text-slate-800">
                 HEIC Photo Ready for Upload
               </p>
               <p className="text-[11px] text-slate-500">
-                Server will convert &amp; extract details on submission.
+                Server will convert &amp; extract details automatically after saving.
               </p>
             </div>
           ) : (
@@ -236,13 +292,26 @@ function NIDSideCard({
           )}
           <div className="px-3.5 py-2 bg-white border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 gap-2">
             <span className="truncate">{displayName || file.name}</span>
-            <button
-              type="button"
-              onClick={onReset}
-              className="text-indigo-600 hover:text-indigo-700 font-semibold flex-shrink-0"
-            >
-              Change
-            </button>
+            <div className="flex items-center gap-3 flex-shrink-0">
+              {!previewUnsupported && previewUrl && (
+                <button
+                  type="button"
+                  onClick={onRotate}
+                  title="Rotate 90 degrees"
+                  className="inline-flex items-center gap-1 text-slate-600 hover:text-indigo-600 font-semibold"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Rotate</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onReset}
+                className="text-indigo-600 hover:text-indigo-700 font-semibold"
+              >
+                Change
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -267,6 +336,7 @@ export default function VerifyIdentityDocumentPage() {
   const [backUnsupported, setBackUnsupported] = useState(false);
   const [backPreparing, setBackPreparing] = useState(false);
 
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -308,6 +378,32 @@ export default function VerifyIdentityDocumentPage() {
     }
   };
 
+  const handleRotateSide = async (side: "front" | "back") => {
+    const targetFile = side === "front" ? frontFile : backFile;
+    if (!targetFile) return;
+
+    try {
+      if (side === "front") setFrontPreparing(true);
+      else setBackPreparing(true);
+
+      const rotated = await rotateFileClockwise90(targetFile);
+      if (side === "front") {
+        if (frontPreview?.startsWith("blob:")) URL.revokeObjectURL(frontPreview);
+        setFrontFile(rotated.file);
+        setFrontPreview(rotated.previewUrl);
+      } else {
+        if (backPreview?.startsWith("blob:")) URL.revokeObjectURL(backPreview);
+        setBackFile(rotated.file);
+        setBackPreview(rotated.previewUrl);
+      }
+    } catch {
+      setError("Could not rotate image locally; you can rotate after uploading.");
+    } finally {
+      if (side === "front") setFrontPreparing(false);
+      else setBackPreparing(false);
+    }
+  };
+
   const handleUpload = async () => {
     if (!frontFile || !backFile) {
       setError("Please upload both the Front and Back photos of your Bangladesh NID card.");
@@ -315,21 +411,30 @@ export default function VerifyIdentityDocumentPage() {
     }
 
     setUploading(true);
+    setUploadStatus("Uploading photos");
     setError(null);
     try {
       const result = await identityVerificationApi.uploadDocuments(frontFile, backFile);
+      setUploadStatus("Photos saved. Reading your NID details…");
       if (typeof window !== "undefined") {
+        if (result.draft_id) {
+          sessionStorage.setItem("renthub_nid_draft_id", result.draft_id);
+        }
         sessionStorage.setItem(
           "renthub_nid_extracted_info",
           JSON.stringify(result.extracted_info ?? {})
         );
       }
-      router.push("/verify-identity/review-info");
+      const nextUrl = result.draft_id
+        ? `/verify-identity/review-info?draft_id=${encodeURIComponent(result.draft_id)}`
+        : "/verify-identity/review-info";
+      router.push(nextUrl);
     } catch (err: unknown) {
+      setUploadStatus(null);
       setError(
         extractVerificationError(
           err,
-          "Could not process your NID images. Please upload clear front and back photos."
+          "Could not save your NID images. Please upload clear front and back photos."
         )
       );
     } finally {
@@ -338,7 +443,7 @@ export default function VerifyIdentityDocumentPage() {
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col gap-6">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col gap-6 max-w-3xl mx-auto">
       <div className="flex items-start gap-3">
         <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
           <CreditCard className="w-6 h-6" />
@@ -351,7 +456,7 @@ export default function VerifyIdentityDocumentPage() {
             Upload Front &amp; Back of Your Bangladesh NID
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Upload clear photos of both sides of your National ID Card. We will automatically extract your card details via OCR so you can recheck them in the next step.
+            Upload clear photos of both sides of your National ID Card. If a photo appears sideways, use the Rotate button, then continue to review your extracted details.
           </p>
         </div>
       </div>
@@ -367,6 +472,7 @@ export default function VerifyIdentityDocumentPage() {
           previewUnsupported={frontUnsupported}
           preparing={frontPreparing}
           onSelect={(f) => handleSelectSide("front", f)}
+          onRotate={() => handleRotateSide("front")}
           onReset={() => {
             if (frontPreview?.startsWith("blob:")) URL.revokeObjectURL(frontPreview);
             setFrontFile(null);
@@ -389,6 +495,7 @@ export default function VerifyIdentityDocumentPage() {
           previewUnsupported={backUnsupported}
           preparing={backPreparing}
           onSelect={(f) => handleSelectSide("back", f)}
+          onRotate={() => handleRotateSide("back")}
           onReset={() => {
             if (backPreview?.startsWith("blob:")) URL.revokeObjectURL(backPreview);
             setBackFile(null);
@@ -401,6 +508,13 @@ export default function VerifyIdentityDocumentPage() {
           inputRef={backInputRef}
         />
       </div>
+
+      {uploadStatus && (
+        <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-4 flex items-center gap-3 text-sm text-indigo-800 font-medium">
+          <Loader2 className="w-5 h-5 animate-spin flex-shrink-0 text-indigo-600" />
+          <span>{uploadStatus}</span>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl bg-red-50 border border-red-200 p-4 flex items-start gap-2.5 text-sm text-red-700">
@@ -418,12 +532,12 @@ export default function VerifyIdentityDocumentPage() {
         {uploading ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Extracting NID info &amp; saving photos...</span>
+            <span>Uploading photos...</span>
           </>
         ) : (
           <>
             <CheckCircle2 className="w-4 h-4" />
-            <span>Extract NID Details &amp; Recheck</span>
+            <span>Save Photos &amp; Extract NID Details</span>
           </>
         )}
       </button>

@@ -123,6 +123,30 @@ class PrivateStorageService:
         """Save transient selfie frame inside session folder."""
         return await self._save(file_bytes, content_type, prefix="selfie", session_id=session_id)
 
+    async def save_draft_image(
+        self,
+        draft_id: str,
+        side: str,
+        jpeg_bytes: bytes,
+    ) -> str:
+        """Save normalized draft NID image strictly inside private_storage/draft_<id>/."""
+        safe_side = "front" if side == "front" else "back"
+        folder = f"draft_{Path(draft_id).name}"
+        target_dir = self._session_dir(folder)
+        file_path = target_dir / f"{safe_side}.jpg"
+        async with aiofiles.open(file_path, "wb") as f:
+            await f.write(jpeg_bytes)
+        try:
+            os.chmod(file_path, 0o600)
+        except OSError:
+            pass
+        return f"{folder}/{safe_side}.jpg"
+
+    async def load_draft_image(self, draft_id: str, side: str) -> bytes | None:
+        safe_side = "front" if side == "front" else "back"
+        folder = f"draft_{Path(draft_id).name}"
+        return await self.load_file(f"{folder}/{safe_side}.jpg")
+
     async def load_file(self, relative_key: str) -> bytes | None:
         """Load transient evidence bytes by relative storage key."""
         try:

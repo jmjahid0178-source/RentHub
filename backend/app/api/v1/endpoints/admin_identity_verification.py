@@ -127,6 +127,8 @@ async def get_verification_detail(
 
     record, user_obj = row
     info = _parse_json_dict(record.extracted_info_json)
+    orig_info = _parse_json_dict(record.original_extracted_info_json)
+    ocr_metrics = _parse_json_dict(record.ocr_metrics_json)
     frames = _parse_json_list(record.selfie_frames_data)
 
     return {
@@ -139,7 +141,11 @@ async def get_verification_detail(
         "card_format": record.card_format,
         "document_type": record.document_type,
         "document_number_masked": record.document_number_masked,
+        "original_extracted_info": orig_info,
         "extracted_info": info,
+        "front_ocr_status": record.front_ocr_status,
+        "back_ocr_status": record.back_ocr_status,
+        "ocr_metrics": ocr_metrics,
         "nid_front_image": record.nid_front_image_data,
         "nid_back_image": record.nid_back_image_data,
         "face_capture_frames": frames,

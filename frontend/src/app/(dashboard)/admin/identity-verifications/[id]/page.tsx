@@ -62,6 +62,10 @@ interface Detail {
   document_type: string | null;
   document_number_masked: string | null;
   extracted_info: Partial<ExtractedNIDInfo>;
+  original_extracted_info?: Partial<ExtractedNIDInfo>;
+  front_ocr_status?: string;
+  back_ocr_status?: string;
+  ocr_metrics?: Record<string, unknown>;
   nid_front_image: string | null;
   nid_back_image: string | null;
   face_capture_frames: FaceFrame[];
@@ -134,17 +138,72 @@ export default function AdminVerificationDetailPage() {
   if (!detail) return <p className="text-slate-500 text-sm">Verification record not found.</p>;
 
   const info = detail.extracted_info ?? {};
+  const originalInfo = detail.original_extracted_info ?? {};
+  const editedSet = new Set(info.user_edited_fields ?? []);
+
+  const nidFieldComparisons: {
+    key: keyof ExtractedNIDInfo;
+    label: string;
+    original: string;
+    confirmed: string;
+  }[] = [
+    {
+      key: "name_en",
+      label: "Full Name (English)",
+      original: originalInfo.name_en || originalInfo.full_name || "—",
+      confirmed: info.name_en || info.full_name || "—",
+    },
+    {
+      key: "name_bn",
+      label: "Bangla Name (নাম)",
+      original: originalInfo.name_bn || "—",
+      confirmed: info.name_bn || "—",
+    },
+    {
+      key: "nid_number",
+      label: "NID Number",
+      original: originalInfo.nid_number || "—",
+      confirmed: info.nid_number || detail.document_number_masked || "—",
+    },
+    {
+      key: "date_of_birth",
+      label: "Date of Birth",
+      original: originalInfo.date_of_birth || "—",
+      confirmed: info.date_of_birth || "—",
+    },
+    {
+      key: "father_name",
+      label: "Father's Name (পিতা)",
+      original: originalInfo.father_name || "—",
+      confirmed: info.father_name || "—",
+    },
+    {
+      key: "mother_name",
+      label: "Mother's Name (মাতা)",
+      original: originalInfo.mother_name || "—",
+      confirmed: info.mother_name || "—",
+    },
+    {
+      key: "address",
+      label: "Address (ঠিকানা)",
+      original: originalInfo.address || "—",
+      confirmed: info.address || "—",
+    },
+    {
+      key: "blood_group",
+      label: "Blood Group",
+      original: originalInfo.blood_group || "—",
+      confirmed: info.blood_group || "—",
+    },
+  ];
 
   const rows: [string, string | number | null | undefined][] = [
     ["Account User", `${detail.user_name ?? "—"} (${detail.user_email ?? detail.user_id})`],
     ["Current Status", detail.status],
-    ["Full Name (NID)", info.full_name || "—"],
-    ["NID Number", info.nid_number || detail.document_number_masked || "—"],
-    ["Date of Birth", info.date_of_birth || "—"],
-    ["Father's Name", info.father_name || "—"],
-    ["Mother's Name", info.mother_name || "—"],
-    ["Address", info.address || "—"],
-    ["Blood Group", info.blood_group || "—"],
+    [
+      "OCR Engine Status",
+      `Front: ${detail.front_ocr_status ?? "—"} · Back: ${detail.back_ocr_status ?? "—"}`,
+    ],
     ["User Confirmed Info", info.user_confirmed ? "Yes" : "No"],
     ["Consent Given", detail.consent_given ? "Yes" : "No"],
     ["Attempt Count", detail.attempt_count],
@@ -162,17 +221,17 @@ export default function AdminVerificationDetailPage() {
         <ArrowLeft className="w-4 h-4" /> Back to verifications list
       </button>
 
-      {/* Extracted & Confirmed Info */}
+      {/* Account Summary */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
           <UserIcon className="w-4 h-4 text-indigo-600" />
-          <h1 className="font-bold text-slate-900">Applicant &amp; NID Information</h1>
+          <h1 className="font-bold text-slate-900">Applicant Verification Summary</h1>
           <span className="ml-auto px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold text-xs">
             {detail.status}
           </span>
         </div>
 
-        <dl className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-slate-100">
+        <dl className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:gap-px bg-slate-100">
           {rows.map(([label, value]) => (
             <div key={label} className="flex flex-col px-6 py-3 bg-white gap-0.5">
               <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
@@ -184,6 +243,59 @@ export default function AdminVerificationDetailPage() {
             </div>
           ))}
         </dl>
+      </div>
+
+      {/* Original OCR Extracted Info vs User-Confirmed Details */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+          <h2 className="font-bold text-slate-900 text-sm">
+            Extracted NID Details vs User Corrections
+          </h2>
+          <span className="text-xs text-slate-500">
+            Edited fields are highlighted for admin inspection
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-6 py-3 font-semibold">Field</th>
+                <th className="px-6 py-3 font-semibold">Original OCR Extracted</th>
+                <th className="px-6 py-3 font-semibold">User-Confirmed Value</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {nidFieldComparisons.map((item) => {
+                const changed =
+                  editedSet.has(item.key) ||
+                  (item.original !== "—" &&
+                    item.confirmed !== "—" &&
+                    item.original.trim() !== item.confirmed.trim());
+                return (
+                  <tr key={item.key} className={changed ? "bg-amber-50/60" : "bg-white"}>
+                    <td className="px-6 py-3 font-medium text-slate-700 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <span>{item.label}</span>
+                        {changed && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                            Edited by user
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-6 py-3 text-slate-500 break-words whitespace-pre-line">
+                      {item.original}
+                    </td>
+                    <td className="px-6 py-3 text-slate-900 font-medium break-words whitespace-pre-line">
+                      {item.confirmed}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* NID Front & Back Images */}

@@ -69,7 +69,16 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     nid_front_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     nid_back_image_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     selfie_frames_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    original_extracted_info_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_info_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # ── Background OCR Draft Job Tracking & Non-PII Timings
+    draft_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    front_ocr_status: Mapped[str] = mapped_column(String(20), default="NOT_STARTED", nullable=False)
+    back_ocr_status: Mapped[str] = mapped_column(String(20), default="NOT_STARTED", nullable=False)
+    front_ocr_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    back_ocr_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # ── Automated verification results
     face_match_score: Mapped[float | None] = mapped_column(Numeric(5, 4), nullable=True)
