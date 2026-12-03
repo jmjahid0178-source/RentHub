@@ -4,6 +4,12 @@ RentHub — Manual NID OCR Field Extraction & Image Normalization Service
 Extracts structured Bangladesh NID fields (front + back) locally via bundled
 Tesseract (`eng+ben`) as pre-filled values for Step 3 (user recheck & edit),
 and encodes compressed JPEG data URIs for durable admin review storage.
+
+Includes:
+- Card border ROI crop (when a card sits on a desk/background)
+- 0° / 90° / 270° orientation check if upright OCR finds insufficient text
+- Resilient NID parsing across Smart NID (10 digits, arbitrary spaces) & Classic NID (13/17 digits)
+- Diagnostic `ocr_status` & `ocr_note` surfaced cleanly in Step 3
 """
 
 from __future__ import annotations
@@ -29,12 +35,12 @@ DEFAULT_TESSDATA_DIR = _BACKEND_ROOT / "assets" / "identity_verification" / "tes
 _BN_DIGIT_MAP = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 _NID_RE = re.compile(r"(?<!\d)(\d{17}|\d{13}|\d{10})(?!\d)")
-_SPACED_SMART_NID_RE = re.compile(r"(?<!\d)(\d{3}\s+\d{3}\s+\d{4})(?!\d)")
+_SPACED_NID_RE = re.compile(r"(?<!\d)((?:\d[ \t\-]?){10,17})(?!\d)")
 _DOB_RE = re.compile(
     r"(\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,]*\d{4}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b)",
     re.IGNORECASE,
 )
-_BLOOD_GROUP_RE = re.compile(r"(?:blood\s*group\s*[:\-]?\s*)\b(AB|A|B|O|0)\s*([+-])", re.IGNORECASE)
+_BLOOD_GROUP_RE = re.compile(r"(?:blood\s*group|রক্তের\s*গ্রুপ)?\s*[:\-]?\s*\b(AB|A|B|O|0)\s*([+-])", re.IGNORECASE)
 
 
 @dataclass
@@ -67,44 +73,145 @@ def encode_bgr_to_jpeg_data_uri(bgr: np.ndarray, *, max_dim: int = 1280, quality
     return f"data:image/jpeg;base64,{b64}"
 
 
-def _run_ocr_best_effort(bgr: np.ndarray) -> str:
+def _extract_card_roi_if_clear(bgr: np.ndarray) -> np.ndarray:
+    """Detect and crop landscape ID card contour when photographed against a larger background."""
+    h, w = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, 40, 140)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    edges = cv2.dilate(edges, kernel, iterations=2)
+
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    img_area = float(h * w)
+    best_roi: np.ndarray | None = None
+    best_area = 0.0
+
+    for cnt in sorted(contours, key=cv2.contourArea, reverse=True)[:8]:
+        area = float(cv2.contourArea(cnt))
+        if area < img_area * 0.18:
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, 0.03 * peri, True)
+        if len(approx) == 4:
+            x, y, cw, ch = cv2.boundingRect(approx)
+            aspect = cw / max(ch, 1)
+            if 1.20 <= aspect <= 2.05 and area > best_area:
+                best_area = area
+                best_roi = bgr[y : y + ch, x : x + cw]
+
+    return best_roi if best_roi is not None else bgr
+
+
+def _ocr_single_mat(mat: np.ndarray, *, tess_dir: Path, lang: str, timeout_s: int) -> tuple[str, str]:
+    import pytesseract
+
+    h, w = mat.shape[:2]
+    scale = 1280.0 / max(w, 1)
+    target_w = max(900, min(1400, int(w * scale)))
+    target_h = max(350, int(h * (target_w / max(w, 1))))
+    resized = cv2.resize(
+        mat,
+        (target_w, target_h),
+        interpolation=cv2.INTER_AREA if target_w < w else cv2.INTER_CUBIC,
+    )
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+
+    cfg = f"--tessdata-dir {tess_dir} --oem 1 --psm 6"
+    try:
+        txt = pytesseract.image_to_string(enhanced, lang=lang, config=cfg, timeout=timeout_s) or ""
+        return txt, "ok"
+    except RuntimeError:
+        if lang != "eng":
+            try:
+                txt = pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=12) or ""
+                return txt, "timeout_fallback_eng"
+            except Exception:
+                return "", "timeout"
+        return "", "timeout"
+
+
+def _score_nid_ocr_text(raw: str) -> int:
+    """Score OCR output by real Bangladesh NID cues rather than raw character noise."""
+    norm = raw.translate(_BN_DIGIT_MAP)
+    low = norm.lower()
+    score = 0
+    if _NID_RE.search(norm) or any(
+        len(re.sub(r"\D", "", m.group(1))) in (10, 13, 17)
+        for m in _SPACED_NID_RE.finditer(norm)
+    ):
+        score += 50
+    if _DOB_RE.search(norm):
+        score += 30
+    for kw in (
+        "bangladesh",
+        "national id",
+        "nid",
+        "name",
+        "address",
+        "blood",
+        "গণপ্রজাতন্ত্রী",
+        "নাম",
+        "পিতা",
+        "মাতা",
+        "ঠিকানা",
+    ):
+        if kw in low or kw in norm:
+            score += 12
+    return score + min(15, len(re.findall(r"[A-Za-z0-9\u0980-\u09FF]{3,}", norm)))
+
+
+def _run_ocr_with_orientation(bgr: np.ndarray) -> tuple[str, str]:
     tess_dir = resolve_tessdata_dir()
     if not (tess_dir / "eng.traineddata").exists():
-        return ""
+        return "", "unavailable"
+
     try:
-        import pytesseract
+        import pytesseract  # noqa: F401
+    except Exception:
+        return "", "unavailable"
 
-        h, w = bgr.shape[:2]
-        scale = 960.0 / max(w, 1)
-        target_w = max(720, min(960, int(w * scale)))
-        target_h = max(320, int(h * (target_w / max(w, 1))))
-        resized = cv2.resize(
-            bgr,
-            (target_w, target_h),
-            interpolation=cv2.INTER_AREA if target_w < w else cv2.INTER_CUBIC,
+    lang = "eng+ben" if (tess_dir / "ben.traineddata").exists() else "eng"
+    roi = _extract_card_roi_if_clear(bgr)
+    rh, rw = roi.shape[:2]
+
+    # Landscape photos try upright first; upright-portrait captures of a landscape card try 90°/270° first
+    if rh > int(rw * 1.05):
+        candidates = (
+            cv2.rotate(roi, cv2.ROTATE_90_COUNTERCLOCKWISE),
+            cv2.rotate(roi, cv2.ROTATE_90_CLOCKWISE),
+            roi,
         )
-        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    else:
+        candidates = (
+            roi,
+            cv2.rotate(roi, cv2.ROTATE_90_COUNTERCLOCKWISE),
+            cv2.rotate(roi, cv2.ROTATE_90_CLOCKWISE),
+        )
 
-        lang = "eng+ben" if (tess_dir / "ben.traineddata").exists() else "eng"
-        cfg = f"--tessdata-dir {tess_dir} --oem 1 --psm 6"
-        try:
-            return pytesseract.image_to_string(enhanced, lang=lang, config=cfg, timeout=20) or ""
-        except RuntimeError:
-            # Fallback to fast English-only pass if bilingual LSTM hits CPU timeout on low-CPU tiers
-            if lang != "eng":
-                return pytesseract.image_to_string(enhanced, lang="eng", config=cfg, timeout=10) or ""
-            return ""
+    try:
+        best_txt, best_st = "", "error"
+        best_score = -1
+        for candidate in candidates:
+            txt, st = _ocr_single_mat(candidate, tess_dir=tess_dir, lang=lang, timeout_s=20)
+            sc = _score_nid_ocr_text(txt)
+            if sc > best_score:
+                best_txt, best_st, best_score = txt, st, sc
+            # Early exit as soon as clear NID keywords + number/DOB are found
+            if sc >= 60:
+                break
+        return best_txt, best_st
     except Exception as exc:
-        logger.warning("manual_nid_ocr_skipped", error=str(exc))
-        return ""
+        logger.warning("manual_nid_ocr_failed", error=str(exc))
+        return "", "error"
 
 
 def _clean_line(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" :|-\t\r\n")
 
 
-def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
+def _parse_nid_fields(front_raw: str, back_raw: str, ocr_status: str) -> dict[str, Any]:
     front_norm = front_raw.translate(_BN_DIGIT_MAP)
     back_norm = back_raw.translate(_BN_DIGIT_MAP)
     combined = f"{front_norm}\n{back_norm}"
@@ -112,16 +219,18 @@ def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
     front_lines = [ln.strip() for ln in front_norm.splitlines() if ln.strip()]
     back_lines = [ln.strip() for ln in back_norm.splitlines() if ln.strip()]
 
-    # 1. NID Number (supports 10-digit Smart NID with spaces like "555 123 4567" or 10/13/17 digits)
+    # 1. NID Number (supports 10/13/17 digits even with OCR spacing inside number)
     nid_number = ""
-    spaced = _SPACED_SMART_NID_RE.search(combined)
-    if spaced:
-        nid_number = re.sub(r"\s+", "", spaced.group(1))
-    else:
-        for m in _NID_RE.finditer(combined):
-            candidate = m.group(1)
-            if len(set(candidate)) > 1:
-                nid_number = candidate
+    for m in _NID_RE.finditer(combined):
+        candidate = m.group(1)
+        if len(set(candidate)) > 1:
+            nid_number = candidate
+            break
+    if not nid_number:
+        for m in _SPACED_NID_RE.finditer(combined):
+            digits = re.sub(r"\D", "", m.group(1))
+            if len(digits) in (10, 13, 17) and len(set(digits)) > 1:
+                nid_number = digits
                 break
 
     # 2. Date of Birth
@@ -130,7 +239,7 @@ def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
     if dob_match:
         date_of_birth = _clean_line(dob_match.group(1))
 
-    # 3. Full Name (English "Name" label or inline "Name: ...")
+    # 3. Full Name (English "Name" label, Bangla "নাম", or Smart NID ALL-CAPS line heuristic)
     full_name = ""
     for i, line in enumerate(front_lines):
         low = line.lower()
@@ -143,6 +252,20 @@ def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
             if len(nxt) >= 3 and not re.search(r"^(date|nid|id|father|mother)", nxt, re.IGNORECASE):
                 full_name = nxt
                 break
+
+    if not full_name:
+        # Smart NID heuristic: ALL-CAPS English name line of 2+ words excluding header words
+        skip_words = ("REPUBLIC", "BANGLADESH", "NATIONAL", "CARD", "GOVERNMENT", "ELECTION", "NID")
+        for line in front_lines:
+            cleaned = _clean_line(line)
+            if (
+                re.fullmatch(r"[A-Z][A-Z.\s]{4,60}", cleaned)
+                and " " in cleaned
+                and not any(sw in cleaned for sw in skip_words)
+            ):
+                full_name = cleaned
+                break
+
     if not full_name:
         for i, line in enumerate(front_lines):
             if "নাম" in line:
@@ -205,14 +328,30 @@ def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
             grp = "O"
         blood_group = f"{grp}{bg_match.group(2)}"
 
-    # Card format hint
     combined_low = combined.lower()
-    if "nid no" in combined_low or "national id card" in combined_low:
+    if "nid no" in combined_low or "national id card" in combined_low or len(nid_number) == 10:
         card_format = "BD_NID_SMART_CARD"
     elif "গণপ্রজাতন্ত্রী বাংলাদেশ" in combined or "id no" in combined_low or nid_number:
         card_format = "BD_NID_CLASSIC"
     else:
         card_format = "BD_NID"
+
+    populated = sum(bool(v) for v in (full_name, nid_number, date_of_birth, father_name, mother_name, address))
+    if ocr_status == "unavailable":
+        final_ocr_status = "unavailable"
+        ocr_note = "OCR engine unavailable on server. Please type your NID details below."
+    elif ocr_status == "timeout":
+        final_ocr_status = "timeout"
+        ocr_note = "Server OCR timed out on this photo. Please fill in your NID details below."
+    elif populated == 0:
+        final_ocr_status = "no_fields"
+        ocr_note = "Could not automatically read card text (glare, angle, or small card in frame). Your photos are saved — please enter your NID details below."
+    elif populated < 3:
+        final_ocr_status = "partial"
+        ocr_note = "Only some NID fields could be read automatically. Please complete and verify all details below."
+    else:
+        final_ocr_status = "ok"
+        ocr_note = ""
 
     return {
         "full_name": full_name,
@@ -223,6 +362,8 @@ def _parse_nid_fields(front_raw: str, back_raw: str) -> dict[str, Any]:
         "address": address,
         "blood_group": blood_group,
         "card_format": card_format,
+        "ocr_status": final_ocr_status,
+        "ocr_note": ocr_note,
         "user_confirmed": False,
     }
 
@@ -250,9 +391,18 @@ class NIDExtractionService:
         front_uri = encode_bgr_to_jpeg_data_uri(front_bgr, max_dim=1280, quality=82)
         back_uri = encode_bgr_to_jpeg_data_uri(back_bgr, max_dim=1280, quality=82)
 
-        front_text = _run_ocr_best_effort(front_bgr)
-        back_text = _run_ocr_best_effort(back_bgr)
-        extracted = _parse_nid_fields(front_text, back_text)
+        front_text, front_status = _run_ocr_with_orientation(front_bgr)
+        back_text, back_status = _run_ocr_with_orientation(back_bgr)
+
+        combined_status = front_status if front_status != "ok" else back_status
+        extracted = _parse_nid_fields(front_text, back_text, combined_status)
+
+        logger.info(
+            "manual_nid_ocr_completed",
+            ocr_status=extracted["ocr_status"],
+            front_chars=len(front_text),
+            back_chars=len(back_text),
+        )
 
         return ExtractedNIDBundle(
             front_data_uri=front_uri,

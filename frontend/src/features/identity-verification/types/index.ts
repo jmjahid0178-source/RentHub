@@ -16,6 +16,8 @@ export interface ExtractedNIDInfo {
   address: string;
   blood_group: string;
   card_format?: string;
+  ocr_status?: string;
+  ocr_note?: string;
   user_confirmed?: boolean;
 }
 

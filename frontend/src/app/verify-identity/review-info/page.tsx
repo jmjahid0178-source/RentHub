@@ -22,6 +22,7 @@ const EMPTY_FORM: ExtractedNIDInfo = {
 export default function VerifyIdentityReviewInfoPage() {
   const router = useRouter();
   const [form, setForm] = useState<ExtractedNIDInfo>(EMPTY_FORM);
+  const [ocrNote, setOcrNote] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +59,7 @@ export default function VerifyIdentityReviewInfoPage() {
           address: info.address || "",
           blood_group: info.blood_group || "",
         });
+        setOcrNote(info.ocr_note || "");
       } catch {
         // Fallback to sessionStorage if status call fails
         if (typeof window !== "undefined") {
@@ -65,6 +67,7 @@ export default function VerifyIdentityReviewInfoPage() {
           if (raw) {
             const parsed = JSON.parse(raw);
             setForm({ ...EMPTY_FORM, ...parsed });
+            setOcrNote(parsed.ocr_note || "");
           }
         }
       } finally {
@@ -135,7 +138,15 @@ export default function VerifyIdentityReviewInfoPage() {
       </div>
 
       <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
-        <strong>Double-check carefully:</strong> Ensure your Full Name, NID Number, Date of Birth, and Address match your physical NID card exactly before continuing.
+        {ocrNote ? (
+          <>
+            <strong>OCR Notice:</strong> {ocrNote}
+          </>
+        ) : (
+          <>
+            <strong>Double-check carefully:</strong> Ensure your Full Name, NID Number, Date of Birth, and Address match your physical NID card exactly before continuing.
+          </>
+        )}
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

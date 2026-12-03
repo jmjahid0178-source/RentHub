@@ -403,3 +403,20 @@ async def test_manual_verification_full_pipeline_and_admin_approval(api_env):
         headers=headers,
     )
     assert unlocked_booking.status_code in (200, 201)
+
+
+@pytest.mark.asyncio
+async def test_sideways_rotated_nid_still_extracts_fields(api_env):
+    from app.services.identity_verification.nid_extractor import get_nid_extraction_service
+
+    front_bytes = build_synthetic_nid_front()
+    back_bytes = build_synthetic_nid_back()
+    arr = np.frombuffer(front_bytes, dtype=np.uint8)
+    rotated = cv2.rotate(cv2.imdecode(arr, cv2.IMREAD_COLOR), cv2.ROTATE_90_CLOCKWISE)
+    ok, rot_buf = cv2.imencode(".jpg", rotated)
+    assert ok
+
+    bundle = await get_nid_extraction_service().process_nid_pair(rot_buf.tobytes(), back_bytes)
+    assert bundle.extracted_info["nid_number"] == "1234567890"
+    assert "TEST SPECIMEN" in bundle.extracted_info["full_name"]
+    assert bundle.extracted_info["ocr_status"] in ("ok", "partial")
