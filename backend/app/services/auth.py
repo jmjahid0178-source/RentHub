@@ -235,43 +235,122 @@ class AuthService:
 
     # ─── Google Auth (Login or Register) ──────────────────────────────────────
 
+    @staticmethod
+    def _extract_verified_google_profile(
+        payload: dict,
+    ) -> tuple[str, str | None, str | None, str | None]:
+        """Validate email verification and normalize profile fields from a Google response."""
+        email_verified = payload.get("email_verified")
+        if str(email_verified).lower() != "true":
+            raise UnauthorizedException("Your Google account email is not verified.")
+
+        verified_email = (payload.get("email") or "").strip().lower()
+        if not verified_email:
+            raise UnauthorizedException("Could not retrieve email from Google account.")
+
+        full_name = (payload.get("name") or "").strip()
+        parts = full_name.split()
+        first_name = (payload.get("given_name") or (parts[0] if parts else "")).strip() or None
+        last_name = (
+            payload.get("family_name") or (" ".join(parts[1:]) if len(parts) > 1 else "")
+        ).strip() or None
+        avatar_url = (payload.get("picture") or "").strip() or None
+        return verified_email, first_name, last_name, avatar_url
+
+    async def _verify_google_identity(
+        self, data: GoogleAuthRequest
+    ) -> tuple[str, str | None, str | None, str | None]:
+        """
+        Verify a Google ID token (`credential`) or OAuth2 `access_token` with Google.
+
+        Unverified email-only payloads are always rejected to prevent account impersonation.
+        """
+        import httpx
+
+        expected_client_id = (settings.GOOGLE_CLIENT_ID or "").strip()
+
+        if data.credential:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    resp = await client.get(
+                        "https://oauth2.googleapis.com/tokeninfo",
+                        params={"id_token": data.credential},
+                    )
+            except Exception as exc:
+                logger.warning("google_token_verify_error", error=str(exc))
+                raise UnauthorizedException(
+                    "Could not verify Google sign-in token. Please try again."
+                )
+
+            if resp.status_code != 200:
+                logger.warning("google_tokeninfo_failed", status=resp.status_code)
+                raise UnauthorizedException(
+                    "Invalid or expired Google credential. Please sign in with Google again."
+                )
+
+            payload = resp.json()
+            if expected_client_id and payload.get("aud") != expected_client_id:
+                logger.warning("google_audience_mismatch", aud=payload.get("aud"))
+                raise UnauthorizedException("Google sign-in client mismatch.")
+
+            return self._extract_verified_google_profile(payload)
+
+        if data.access_token:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    if expected_client_id:
+                        tok_resp = await client.get(
+                            "https://oauth2.googleapis.com/tokeninfo",
+                            params={"access_token": data.access_token},
+                        )
+                        if tok_resp.status_code != 200:
+                            logger.warning(
+                                "google_access_tokeninfo_failed", status=tok_resp.status_code
+                            )
+                            raise UnauthorizedException(
+                                "Invalid or expired Google authorization. Please try again."
+                            )
+                        tok_info = tok_resp.json()
+                        token_aud = tok_info.get("aud") or tok_info.get("azp")
+                        if token_aud != expected_client_id:
+                            logger.warning("google_access_token_aud_mismatch", aud=token_aud)
+                            raise UnauthorizedException("Google sign-in client mismatch.")
+
+                    profile_resp = await client.get(
+                        "https://www.googleapis.com/oauth2/v3/userinfo",
+                        headers={"Authorization": f"Bearer {data.access_token}"},
+                    )
+            except UnauthorizedException:
+                raise
+            except Exception as exc:
+                logger.warning("google_userinfo_error", error=str(exc))
+                raise UnauthorizedException(
+                    "Could not verify Google authorization. Please try again."
+                )
+
+            if profile_resp.status_code != 200:
+                logger.warning("google_userinfo_failed", status=profile_resp.status_code)
+                raise UnauthorizedException(
+                    "Google session expired or was revoked. Please sign in again."
+                )
+
+            return self._extract_verified_google_profile(profile_resp.json())
+
+        raise UnauthorizedException(
+            "Google authentication requires a verified Google sign-in token."
+        )
+
     async def google_auth(
         self, data: GoogleAuthRequest, request: Request
     ) -> tuple[LoginResponse, str]:
         """
-        Authenticate or register a user via Google OAuth seamlessly.
-        
+        Authenticate or register a user via verified Google OAuth.
+
         Supports:
-        - Verified Google ID Token (`credential`) from Google Identity Services
-        - Verified Google profile data (email, name, picture)
+        - Google ID Token (`credential`) from Google Identity Services
+        - Google OAuth2 Access Token (`access_token`) from Google account chooser
         """
-        email = data.email
-        first_name = data.first_name
-        last_name = data.last_name
-        avatar_url = data.avatar_url
-
-        # 1. If Google ID Token credential was provided, verify with Google TokenInfo API
-        if data.credential:
-            try:
-                import httpx
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.get(
-                        f"https://oauth2.googleapis.com/tokeninfo?id_token={data.credential}"
-                    )
-                    if resp.status_code == 200:
-                        payload = resp.json()
-                        email = payload.get("email") or email
-                        first_name = payload.get("given_name") or payload.get("name", "User").split()[0]
-                        parts = payload.get("name", "").split()
-                        last_name = payload.get("family_name") or (parts[-1] if len(parts) > 1 else "User")
-                        avatar_url = payload.get("picture") or avatar_url
-                    else:
-                        logger.warning("google_tokeninfo_failed", status=resp.status_code, body=resp.text)
-            except Exception as exc:
-                logger.warning("google_token_verify_error", error=str(exc))
-
-        if not email:
-            raise BadRequestException("A valid Google account email is required.")
+        email, first_name, last_name, avatar_url = await self._verify_google_identity(data)
 
         # 2. Check if user already exists
         user = await self.user_repo.get_by_email(email)

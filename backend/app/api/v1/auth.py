@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import CurrentUser, get_current_user, get_current_user_optional
 from app.auth.jwt import REFRESH_COOKIE_PARAMS, REFRESH_TOKEN_COOKIE_KEY
+from app.core.config import settings
 from app.core.exceptions import UnauthorizedException
 from app.database.session import get_db
 from app.schemas.auth import (
@@ -93,6 +94,22 @@ async def login(
 
 
 # ─── Google Auth ──────────────────────────────────────────────────────────────
+
+@router.get(
+    "/google/config",
+    response_model=dict,
+    summary="Return public Google OAuth client configuration",
+)
+async def google_auth_config() -> dict:
+    client_id = (settings.GOOGLE_CLIENT_ID or "").strip()
+    return success(
+        data={
+            "client_id": client_id,
+            "enabled": bool(client_id),
+        },
+        message="Google OAuth configuration retrieved.",
+    )
+
 
 @router.post(
     "/google",

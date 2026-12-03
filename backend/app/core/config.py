@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     PASSWORD_MIN_LENGTH: int = 8
     BCRYPT_ROUNDS: int = 12
 
+    # ─── OAuth ─────────────────────────────────────────────────────────────
+    GOOGLE_CLIENT_ID: str = ""
+
     # ─── Identity Verification ─────────────────────────────────────────────
     IDENTITY_VERIFICATION_REQUIRED: bool = True
     IDENTITY_AUTO_APPROVAL_ENABLED: bool = False  # Disabled until evaluated on representative BD captures
