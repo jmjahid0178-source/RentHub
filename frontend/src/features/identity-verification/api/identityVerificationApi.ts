@@ -30,9 +30,27 @@ export interface VerificationStatus {
   verification_version: string | null;
   consent_given: boolean;
   consent_at: string | null;
+  email_verified: boolean;
+  email_verified_at: string | null;
+  verification_email?: string | null;
   verified_at: string | null;
   reviewed_at: string | null;
   can_retry: boolean;
+}
+
+export interface EmailCodeSendResult {
+  sent: boolean;
+  email: string;
+  masked_email: string;
+  expires_in_seconds: number;
+  message: string;
+  dev_code?: string;
+}
+
+export interface EmailCodeVerifyResult {
+  email_verified: boolean;
+  email_verified_at: string;
+  message: string;
 }
 
 export interface VerificationStartResult {
@@ -125,7 +143,19 @@ export const identityVerificationApi = {
     return res.data;
   },
 
-  /** Step 2: Upload NID Front + Back images & return draft_id immediately */
+  /** Step 2a: Send 6-digit email verification code */
+  sendEmailCode: async (): Promise<EmailCodeSendResult> => {
+    const res = await apiClient.post(`${BASE}/email/send-code`);
+    return res.data;
+  },
+
+  /** Step 2b: Verify 6-digit email verification code */
+  verifyEmailCode: async (code: string): Promise<EmailCodeVerifyResult> => {
+    const res = await apiClient.post(`${BASE}/email/verify-code`, { code });
+    return res.data;
+  },
+
+  /** Step 3: Upload NID Front + Back images & return draft_id immediately */
   uploadDocuments: async (
     frontFile: File,
     backFile: File

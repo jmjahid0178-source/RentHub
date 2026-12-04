@@ -32,6 +32,7 @@ export type ChallengeTypeValue =
 
 export type VerificationStep =
   | "consent"
+  | "email"
   | "document"
   | "review-info"
   | "selfie"

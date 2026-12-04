@@ -33,7 +33,9 @@ export default function AlreadyVerifiedCard({
     return () => clearInterval(timer);
   }, [router, target]);
 
-  const isLegacy = verificationVersion !== "v2_self_hosted";
+  const isLegacy =
+    verificationVersion !== "v2_self_hosted" &&
+    verificationVersion !== "v3_manual_review";
 
   return (
     <div className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-8 flex flex-col items-center text-center gap-5 max-w-md mx-auto">

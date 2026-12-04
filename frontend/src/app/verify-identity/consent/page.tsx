@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Shield, Lock, CheckCircle2, Loader2, FileCheck2, Camera } from "lucide-react";
+import { Shield, Lock, CheckCircle2, Loader2, FileCheck2, Camera, Mail } from "lucide-react";
 import {
   identityVerificationApi,
   extractVerificationError,
@@ -34,7 +34,7 @@ function ConsentContent() {
     try {
       await identityVerificationApi.start();
       await identityVerificationApi.recordConsent();
-      router.push("/verify-identity/document");
+      router.push("/verify-identity/email");
     } catch (err: unknown) {
       setError(
         extractVerificationError(
@@ -55,7 +55,7 @@ function ConsentContent() {
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 1 of 4 — Verification Consent
+            Step 1 of 5 — Verification Consent
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
             Verify Your Bangladesh National ID
@@ -67,6 +67,14 @@ function ConsentContent() {
       </div>
 
       <div className="grid gap-3">
+        <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+          <Mail className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
+          <div className="text-xs text-slate-600 leading-relaxed">
+            <strong className="text-slate-800 block">Step 2: Email Verification Code</strong>
+            Confirm your account email with a free 6-digit verification code sent to your inbox before uploading your NID.
+          </div>
+        </div>
+
         <div className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
           <FileCheck2 className="w-4 h-4 text-indigo-600 mt-0.5 flex-shrink-0" />
           <div className="text-xs text-slate-600 leading-relaxed">

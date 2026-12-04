@@ -4,9 +4,10 @@ import { Check } from "lucide-react";
 
 const STEPS = [
   { key: "consent", label: "Consent" },
-  { key: "document", label: "ID Document" },
+  { key: "email", label: "Email Verify" },
+  { key: "document", label: "NID Upload" },
+  { key: "review-info", label: "Recheck Info" },
   { key: "selfie", label: "Live Selfie" },
-  { key: "result", label: "Complete" },
 ];
 
 interface StepIndicatorProps {

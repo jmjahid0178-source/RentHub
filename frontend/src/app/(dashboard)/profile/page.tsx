@@ -1071,16 +1071,30 @@ export default function OwnerSettingsPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
                   <div className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-400 uppercase">Verification Status</p>
-                    <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                      <CheckCircle2 size={16} />
-                      {isVerified ? "VERIFIED" : "PENDING"}
+                    <p
+                      className={`text-sm font-bold flex items-center gap-1.5 ${
+                        isVerified
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : user.identity_verification_status === "FAILED"
+                          ? "text-red-600 dark:text-red-400"
+                          : "text-amber-700 dark:text-amber-400"
+                      }`}
+                    >
+                      {isVerified ? <CheckCircle2 size={16} /> : <ShieldAlert size={16} />}
+                      {isVerified
+                        ? "VERIFIED"
+                        : user.identity_verification_status === "MANUAL_REVIEW"
+                        ? "PENDING ADMIN REVIEW"
+                        : user.identity_verification_status === "FAILED"
+                        ? "REJECTED — TRY AGAIN"
+                        : "NOT VERIFIED"}
                     </p>
                   </div>
                   <div className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-400 uppercase">Verified On</p>
                     <p className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                       <Calendar size={16} className="text-blue-600 dark:text-blue-400" />
-                      15 September 2026
+                      {isVerified ? "Approved by Admin" : "Not verified yet"}
                     </p>
                   </div>
                   <div className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-1">

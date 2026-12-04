@@ -14,6 +14,7 @@ import { MyListingsWidget } from "@/features/dashboard/components/owner/MyListin
 import { TodaysBusinessWidget } from "@/features/dashboard/components/owner/TodaysBusinessWidget";
 import { OwnerPayoutCard } from "@/features/dashboard/components/owner/OwnerPayoutCard";
 import { TopPerformingItemsWidget } from "@/features/dashboard/components/owner/TopPerformingItemsWidget";
+import { IdentityVerificationBanner } from "@/features/identity-verification/components/IdentityVerificationBanner";
 import { Plus } from "lucide-react";
 import apiClient from "@/lib/axios";
 
@@ -103,6 +104,8 @@ export function OwnerDashboard() {
   return (
     <AppShell>
       <div className="p-6 font-sans text-slate-800 space-y-6 max-w-[1440px] mx-auto pb-16">
+        <IdentityVerificationBanner />
+
         {/* 1. Rich Welcome & Host Performance Header (Full Width) */}
         <OwnerHeaderWidget
           user={user}

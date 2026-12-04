@@ -392,6 +392,20 @@ def test_ocr_runtime_ready():
     assert rt["ready"] is True
 
 
+async def _complete_step2_email_otp(client: AsyncClient, headers: dict[str, str]) -> None:
+    send_res = await client.post("/api/v1/identity-verification/email/send-code", headers=headers)
+    assert send_res.status_code == 200, send_res.text
+    code = send_res.json().get("dev_code")
+    assert code and len(code) == 6
+    ver_res = await client.post(
+        "/api/v1/identity-verification/email/verify-code",
+        json={"code": code},
+        headers=headers,
+    )
+    assert ver_res.status_code == 200, ver_res.text
+    assert ver_res.json()["email_verified"] is True
+
+
 @pytest.mark.asyncio
 async def test_e2e_real_ocr_bangla_english_autofill_and_manual_review(api_env):
     client: AsyncClient = api_env["client"]
@@ -420,8 +434,9 @@ async def test_e2e_real_ocr_bangla_english_autofill_and_manual_review(api_env):
         headers=headers,
     )
     assert consent_res.status_code == 200
+    await _complete_step2_email_otp(client, headers)
 
-    # Step 2: Upload returns draft_id immediately (< 5s) without waiting on OCR
+    # Step 3: Upload returns draft_id immediately (< 5s) without waiting on OCR
     t0 = time.perf_counter()
     doc_res = await client.post(
         "/api/v1/identity-verification/documents",
@@ -600,6 +615,7 @@ async def test_sideways_heic_rotation_and_retry_endpoint(api_env):
         json={"consent_given": True},
         headers=headers,
     )
+    await _complete_step2_email_otp(client, headers)
 
     doc_res = await client.post(
         "/api/v1/identity-verification/documents",
@@ -656,6 +672,7 @@ async def test_one_unreadable_side_and_selective_retry(api_env):
         json={"consent_given": True},
         headers=headers,
     )
+    await _complete_step2_email_otp(client, headers)
 
     doc_res = await client.post(
         "/api/v1/identity-verification/documents",
@@ -713,6 +730,7 @@ async def test_slow_ocr_over_120s_edit_preservation_and_restart_recovery(api_env
         json={"consent_given": True},
         headers=headers,
     )
+    await _complete_step2_email_otp(client, headers)
 
     # Simulate OCR front job stalling (>120s scenario) behind a deterministic gate
     started_event = asyncio.Event()
@@ -827,6 +845,7 @@ async def test_selfie_video_liveness_rejections_and_nid_preservation(api_env):
         json={"consent_given": True},
         headers=headers,
     )
+    await _complete_step2_email_otp(client, headers)
     doc_res = await client.post(
         "/api/v1/identity-verification/documents",
         files={
@@ -988,9 +1007,10 @@ async def test_admin_reject_wipes_user_info_sends_email_notification_and_restart
 
     monkeypatch.setattr(EmailService, "send_identity_verification_rejected_email", spy_send_reject)
 
-    # Complete steps 1-4 into MANUAL_REVIEW
+    # Complete steps 1-5 into MANUAL_REVIEW
     await client.post("/api/v1/identity-verification/start", headers=headers)
     await client.post("/api/v1/identity-verification/consent", json={"consent_given": True}, headers=headers)
+    await _complete_step2_email_otp(client, headers)
     doc_res = await client.post(
         "/api/v1/identity-verification/documents",
         files={
@@ -1087,12 +1107,15 @@ async def test_admin_reject_wipes_user_info_sends_email_notification_and_restart
     assert rec.draft_id is None
     assert rec.consent_given is False
     assert rec.consent_at is None
+    assert rec.email_verified_for_identity is False
+    assert rec.email_verified_at is None
     assert rec.decision_reason == reject_reason
 
-    # 4. Verify customer status triggers Step 1 (consent_given=False) + cannot upload docs until re-consenting
+    # 4. Verify customer status triggers Step 1 (consent_given=False) + cannot upload docs until re-consenting & re-verifying email
     st_res = (await client.get("/api/v1/identity-verification/status", headers=headers)).json()
     assert st_res["status"] == "FAILED"
     assert st_res["consent_given"] is False
+    assert st_res["email_verified"] is False
     assert st_res["has_nid_front"] is False
     assert st_res["has_nid_back"] is False
     assert st_res["has_selfie_video"] is False
@@ -1117,3 +1140,194 @@ async def test_admin_reject_wipes_user_info_sends_email_notification_and_restart
     )
     assert reconsent.status_code == 200
     assert reconsent.json()["consent_given"] is True
+
+
+@pytest.mark.asyncio
+async def test_google_auth_user_must_verify_email_otp_and_manual_identity(api_env, monkeypatch):
+    """
+    Users created via Google OAuth must still complete Step 1 (Consent) -> Step 2 (Email OTP)
+    -> Step 3 (NID Upload) -> Manual Admin Review; they must never get automated identity verification.
+    """
+    client: AsyncClient = api_env["client"]
+    from app.services.email import EmailService
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeHttpx:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, params=None, headers=None):
+            if "tokeninfo" in url:
+                return _FakeResp(
+                    {
+                        "aud": settings.GOOGLE_CLIENT_ID or "test-client",
+                        "email": "new.google.user@gmail.com",
+                        "email_verified": "true",
+                    }
+                )
+            return _FakeResp(
+                {
+                    "sub": "google-uid-999",
+                    "email": "new.google.user@gmail.com",
+                    "email_verified": True,
+                    "given_name": "Google",
+                    "family_name": "User",
+                }
+            )
+
+    monkeypatch.setattr("httpx.AsyncClient", _FakeHttpx)
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
+
+    dispatched_otps: list[dict[str, str]] = []
+
+    async def spy_otp(self, *, to_email: str, first_name: str, code: str, expires_minutes: int = 10) -> bool:
+        dispatched_otps.append({"to_email": to_email, "code": code})
+        return True
+
+    monkeypatch.setattr(EmailService, "send_identity_verification_otp_email", spy_otp)
+
+    # 1. Create account via Google OAuth
+    g_res = await client.post(
+        "/api/v1/auth/google",
+        json={"access_token": "google-token-999", "role": "customer"},
+    )
+    assert g_res.status_code == 200, g_res.text
+    g_data = g_res.json()["data"]
+    assert g_data["user"]["identity_verification_status"] == "NOT_STARTED"
+    assert g_data["user"]["is_identity_verified"] is False
+    g_headers = {"Authorization": f"Bearer {g_data['token']['access_token']}"}
+
+    # 2. Consent alone does NOT unlock Step 3 NID upload — Step 2 Email OTP is mandatory
+    await client.post("/api/v1/identity-verification/start", headers=g_headers)
+    await client.post(
+        "/api/v1/identity-verification/consent",
+        json={"consent_given": True},
+        headers=g_headers,
+    )
+    blocked_doc = await client.post(
+        "/api/v1/identity-verification/documents",
+        files={
+            "front_file": ("front.jpg", build_synthetic_bn_en_nid_front("0123456789"), "image/jpeg"),
+            "back_file": ("back.jpg", build_synthetic_bn_en_nid_back(), "image/jpeg"),
+        },
+        headers=g_headers,
+    )
+    assert blocked_doc.status_code == 400
+    assert "Step 2" in blocked_doc.text
+
+    # 3. Wrong OTP fails; valid OTP unlocks Step 3
+    send_res = await client.post("/api/v1/identity-verification/email/send-code", headers=g_headers)
+    assert send_res.status_code == 200
+    assert len(dispatched_otps) == 1
+    assert dispatched_otps[0]["to_email"] == "new.google.user@gmail.com"
+    real_code = dispatched_otps[0]["code"]
+
+    bad_otp = await client.post(
+        "/api/v1/identity-verification/email/verify-code",
+        json={"code": "000000" if real_code != "000000" else "111111"},
+        headers=g_headers,
+    )
+    assert bad_otp.status_code == 400
+
+    ok_otp = await client.post(
+        "/api/v1/identity-verification/email/verify-code",
+        json={"code": real_code},
+        headers=g_headers,
+    )
+    assert ok_otp.status_code == 200
+    assert ok_otp.json()["email_verified"] is True
+
+    st = (await client.get("/api/v1/identity-verification/status", headers=g_headers)).json()
+    assert st["email_verified"] is True
+    assert st["status"] == "PENDING"
+    assert st["status"] != "VERIFIED"
+
+    ok_doc = await client.post(
+        "/api/v1/identity-verification/documents",
+        files={
+            "front_file": ("front.jpg", build_synthetic_bn_en_nid_front("0123456789"), "image/jpeg"),
+            "back_file": ("back.jpg", build_synthetic_bn_en_nid_back(), "image/jpeg"),
+        },
+        headers=g_headers,
+    )
+    assert ok_doc.status_code == 200
+    await verification_service.wait_for_draft_ocr(ok_doc.json()["draft_id"], timeout=20.0)
+
+
+@pytest.mark.asyncio
+async def test_email_webhook_bridge_delivers_in_production_and_fails_safely(api_env, monkeypatch):
+    """
+    Verify HTTPS Email Webhook (e.g. Google Apps Script for Render Free Tier) delivers OTP
+    without exposing `dev_code` in production, and surfaces 502 if delivery fails.
+    """
+    client: AsyncClient = api_env["client"]
+    headers = api_env["headers"]
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "EMAIL_WEBHOOK_URL", "https://script.google.com/macros/s/test/exec")
+    monkeypatch.setattr(settings, "EMAIL_WEBHOOK_SECRET", "top-secret-bridge")
+
+    captured: list[dict] = []
+
+    class _WebhookResp:
+        def __init__(self, status_code: int, body: dict, url: str = "https://script.googleusercontent.com/echo"):
+            self.status_code = status_code
+            self._body = body
+            self.url = url
+
+        def json(self):
+            return self._body
+
+    webhook_ok = True
+
+    class _FakeHttpx:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, json=None):
+            captured.append({"url": url, "json": json})
+            if not webhook_ok:
+                return _WebhookResp(200, {"ok": False, "error": "Unauthorized"})
+            return _WebhookResp(200, {"ok": True})
+
+    monkeypatch.setattr("httpx.AsyncClient", _FakeHttpx)
+
+    await client.post("/api/v1/identity-verification/start", headers=headers)
+    await client.post(
+        "/api/v1/identity-verification/consent",
+        json={"consent_given": True},
+        headers=headers,
+    )
+
+    res = await client.post("/api/v1/identity-verification/email/send-code", headers=headers)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["sent"] is True
+    assert "dev_code" not in body
+    assert len(captured) == 1
+    assert captured[0]["url"] == "https://script.google.com/macros/s/test/exec"
+    assert captured[0]["json"]["secret"] == "top-secret-bridge"
+    assert captured[0]["json"]["to_email"] == "renter@example.test"
+
+    webhook_ok = False
+    fail_res = await client.post("/api/v1/identity-verification/email/send-code", headers=headers)
+    assert fail_res.status_code == 502
