@@ -342,7 +342,28 @@ export default function VerifyIdentityDocumentPage() {
 
   useEffect(() => {
     identityVerificationApi.warmup();
-  }, []);
+    let active = true;
+    identityVerificationApi
+      .getStatus()
+      .then((st) => {
+        if (!active) return;
+        if (st.status === "VERIFIED" || st.status === "MANUAL_REVIEW") {
+          router.replace("/verify-identity/result");
+          return;
+        }
+        if (!st.consent_given) {
+          router.replace("/verify-identity/consent");
+          return;
+        }
+        if (!st.email_verified) {
+          router.replace("/verify-identity/email");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   const handleSelectSide = async (side: "front" | "back", rawFile: File) => {
     if (!isAcceptedImageFile(rawFile)) {
@@ -450,7 +471,7 @@ export default function VerifyIdentityDocumentPage() {
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 2 of 4 — NID Front &amp; Back Upload
+            Step 3 of 5 — NID Front &amp; Back Upload
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
             Upload Front &amp; Back of Your Bangladesh NID

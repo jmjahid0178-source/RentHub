@@ -18,10 +18,13 @@ Workflow:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import secrets
 import uuid
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -89,6 +92,19 @@ def get_ocr_session_factory() -> async_sessionmaker[AsyncSession]:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _hash_email_otp(user_id: uuid.UUID, code: str) -> str:
+    return hashlib.sha256(f"{user_id}:{code}".encode("utf-8")).hexdigest()
+
+
+def _mask_email(email: str) -> str:
+    local, _, domain = (email or "").partition("@")
+    if not local or not domain:
+        return email or ""
+    if len(local) <= 2:
+        return f"{local[0]}***@{domain}"
+    return f"{local[:2]}***@{domain}"
 
 
 def _mask_nid(nid: str | None) -> str | None:
@@ -436,6 +452,144 @@ class IdentityVerificationService:
             "consent_at": record.consent_at.isoformat() if record.consent_at else None,
         }
 
+    async def send_email_verification_code(self, user: User) -> dict[str, Any]:
+        """Step 2: Generate & email a 6-digit verification code (always required, including Google users)."""
+        record = await self.get_or_create_record(user)
+
+        if record.status == VerificationStatus.VERIFIED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Identity is already verified.",
+            )
+
+        if not record.consent_given:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please accept Step 1 verification consent first.",
+            )
+
+        target_email = (user.email or "").strip()
+        if not target_email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No account email address is available for verification.",
+            )
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        record.email_otp_hash = _hash_email_otp(user.id, code)
+        record.email_otp_expires_at = _utcnow() + timedelta(minutes=10)
+        record.email_otp_attempts = 0
+        await self.db.flush()
+
+        sent = await EmailService().send_identity_verification_otp_email(
+            to_email=target_email,
+            first_name=user.first_name or "User",
+            code=code,
+            expires_minutes=10,
+        )
+        if not sent and settings.is_production:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Could not deliver the verification email right now. Please try again later.",
+            )
+
+        is_dev_mail = (
+            not settings.is_production
+            and (
+                settings.is_development
+                or not settings.SMTP_HOST
+                or settings.SMTP_PASSWORD == "your_smtp_password"
+                or "yourdomain" in str(settings.SMTP_USER)
+            )
+        )
+        resp: dict[str, Any] = {
+            "sent": True,
+            "email": target_email,
+            "masked_email": _mask_email(target_email),
+            "expires_in_seconds": 600,
+            "message": f"We sent a 6-digit verification code to {_mask_email(target_email)}.",
+        }
+        if is_dev_mail:
+            resp["dev_code"] = code
+        return resp
+
+    async def verify_email_verification_code(self, user: User, code: str) -> dict[str, Any]:
+        """Step 2: Verify the 6-digit email OTP before unlocking NID upload."""
+        record = await self.get_or_create_record(user)
+
+        if record.status == VerificationStatus.VERIFIED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Identity is already verified.",
+            )
+
+        if not record.consent_given:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please accept Step 1 verification consent first.",
+            )
+
+        clean_code = "".join(ch for ch in (code or "") if ch.isdigit())
+        if len(clean_code) != 6:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please enter the 6-digit verification code sent to your email.",
+            )
+
+        if not record.email_otp_hash or not record.email_otp_expires_at:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No active verification code found. Please click Send Code first.",
+            )
+
+        expires_at = record.email_otp_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+        if _utcnow() > expires_at:
+            record.email_otp_hash = None
+            record.email_otp_expires_at = None
+            await self.db.flush()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification code has expired. Please request a new code.",
+            )
+
+        if record.email_otp_attempts >= 5:
+            record.email_otp_hash = None
+            record.email_otp_expires_at = None
+            await self.db.flush()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Too many incorrect attempts. Please request a new verification code.",
+            )
+
+        expected_hash = _hash_email_otp(user.id, clean_code)
+        if not hmac.compare_digest(record.email_otp_hash, expected_hash):
+            record.email_otp_attempts += 1
+            await self.db.flush()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid verification code. Please check your email and try again.",
+            )
+
+        now = _utcnow()
+        record.email_verified_for_identity = True
+        record.email_verified_at = now
+        record.email_otp_hash = None
+        record.email_otp_expires_at = None
+        record.email_otp_attempts = 0
+        user_obj = await self.user_repo.get(user.id)
+        if user_obj and not user_obj.is_email_verified:
+            user_obj.is_email_verified = True
+        await self.db.flush()
+
+        return {
+            "email_verified": True,
+            "email_verified_at": now.isoformat(),
+            "message": "Email verified. Please proceed to upload your Bangladesh NID.",
+        }
+
     async def process_documents(
         self,
         user: User,
@@ -461,6 +615,12 @@ class IdentityVerificationService:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Please accept verification consent before uploading NID images.",
+            )
+
+        if not record.email_verified_for_identity:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please complete Step 2 (Email Verification) before uploading NID images.",
             )
 
         for label, raw, ctype, fname in (
@@ -938,6 +1098,9 @@ class IdentityVerificationService:
             "verification_version": record.verification_version,
             "consent_given": record.consent_given,
             "consent_at": record.consent_at,
+            "email_verified": bool(record.email_verified_for_identity),
+            "email_verified_at": record.email_verified_at,
+            "verification_email": user.email,
             "verified_at": record.verified_at,
             "reviewed_at": record.reviewed_at,
             "can_retry": record.status in (
@@ -990,6 +1153,11 @@ class IdentityVerificationService:
         record.document_screened = False
         record.consent_given = False
         record.consent_at = None
+        record.email_verified_for_identity = False
+        record.email_verified_at = None
+        record.email_otp_hash = None
+        record.email_otp_expires_at = None
+        record.email_otp_attempts = 0
 
     async def admin_review(
         self,

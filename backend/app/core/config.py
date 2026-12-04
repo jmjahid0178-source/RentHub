@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     EMAIL_FROM: EmailStr = "noreply@renthub.com"  # type: ignore[assignment]
     EMAIL_FROM_NAME: str = "RentHub"
+    EMAIL_WEBHOOK_URL: str = ""
+    EMAIL_WEBHOOK_SECRET: str = ""
 
     # ─── Storage ───────────────────────────────────────────────────────────
     STORAGE_BACKEND: Literal["local", "s3", "cloudinary"] = "local"

@@ -461,7 +461,7 @@ function ReviewInfoContent() {
             </div>
             <div>
               <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-                Step 3 of 4 — Recheck Extracted Information
+                Step 4 of 5 — Recheck Extracted Information
               </span>
               <h1 className="text-lg font-bold text-slate-900 mt-0.5">
                 Recheck &amp; Confirm Your NID Details

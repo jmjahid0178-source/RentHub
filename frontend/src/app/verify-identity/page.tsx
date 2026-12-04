@@ -37,6 +37,8 @@ function EntryContent() {
         const qs = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : "";
         if (!res.consent_given) {
           router.replace(`/verify-identity/consent${qs}`);
+        } else if (!res.email_verified) {
+          router.replace("/verify-identity/email");
         } else if (res.has_nid_front && res.has_nid_back && !res.extracted_info?.user_confirmed) {
           const draftQs = res.draft_id ? `?draft_id=${encodeURIComponent(res.draft_id)}` : "";
           router.replace(`/verify-identity/review-info${draftQs}`);

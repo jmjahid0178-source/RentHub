@@ -26,6 +26,10 @@ class ConsentRequest(BaseModel):
     consent_given: bool
 
 
+class EmailVerifyRequest(BaseModel):
+    code: str
+
+
 class ExtractedInfoConfirmRequest(BaseModel):
     full_name: str = ""
     name_en: str = ""
@@ -126,6 +130,9 @@ class VerificationStatusResponse(BaseModel):
     verification_version: str | None = None
     consent_given: bool
     consent_at: datetime | None = None
+    email_verified: bool = False
+    email_verified_at: datetime | None = None
+    verification_email: str | None = None
     verified_at: datetime | None = None
     reviewed_at: datetime | None = None
     can_retry: bool = True
@@ -152,6 +159,31 @@ async def submit_consent(
     """Step 1: Record explicit user consent for manual NID & face review."""
     service = IdentityVerificationService(db)
     result = await service.record_consent(current_user, body.consent_given)
+    await db.commit()
+    return result
+
+
+@router.post("/email/send-code")
+async def send_identity_email_code(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 2: Send a 6-digit verification code to the user's email address."""
+    service = IdentityVerificationService(db)
+    result = await service.send_email_verification_code(current_user)
+    await db.commit()
+    return result
+
+
+@router.post("/email/verify-code")
+async def verify_identity_email_code(
+    body: EmailVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 2: Confirm the 6-digit email verification code before NID upload."""
+    service = IdentityVerificationService(db)
+    result = await service.verify_email_verification_code(current_user, body.code)
     await db.commit()
     return result
 

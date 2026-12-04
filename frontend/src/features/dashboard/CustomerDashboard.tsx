@@ -21,6 +21,7 @@ import apiClient from "@/lib/axios";
 import { useWishlistStore } from "@/store/wishlistStore";
 import ProductSearchDropdown from "@/components/common/ProductSearchDropdown";
 import { useLiveProductSearch } from "@/lib/search";
+import { IdentityVerificationBanner } from "@/features/identity-verification/components/IdentityVerificationBanner";
 
 /* ─── Bangladesh divisions data ───────────────────────────────────────────── */
 
@@ -283,6 +284,8 @@ export function CustomerDashboard() {
 
             {/* ── Center Content ──────────────────────────────────── */}
             <div className="flex-1 min-w-0 space-y-5">
+
+              <IdentityVerificationBanner />
 
               {/* Hero Slider */}
               <div className="anim-scale-in anim-delay-100">

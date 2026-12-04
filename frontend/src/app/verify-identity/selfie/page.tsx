@@ -74,6 +74,14 @@ export default function VerifyIdentitySelfiePage() {
           router.replace("/verify-identity/result");
           return;
         }
+        if (!st.consent_given) {
+          router.replace("/verify-identity/consent");
+          return;
+        }
+        if (!st.email_verified) {
+          router.replace("/verify-identity/email");
+          return;
+        }
         if (!st.has_nid_front || !st.has_nid_back) {
           router.replace("/verify-identity/document");
           return;
@@ -239,7 +247,7 @@ export default function VerifyIdentitySelfiePage() {
         </div>
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            Step 4 of 4 — Live Selfie Video Verification
+            Step 5 of 5 — Live Selfie Video Verification
           </span>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
             Record a Short Live Video

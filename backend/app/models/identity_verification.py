@@ -98,9 +98,14 @@ class IdentityVerification(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDelete
     )
     verification_version: Mapped[str | None] = mapped_column(String(20), default="v2_self_hosted")
 
-    # ── Consent
+    # ── Consent & Step 2 Email OTP Verification ──────────────────────────────
     consent_given: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_verified_for_identity: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_otp_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    email_otp_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_otp_attempts: Mapped[int] = mapped_column(default=0, nullable=False)
 
     # ── Timestamps (legacy reviewer columns preserved read-only for prior records)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
