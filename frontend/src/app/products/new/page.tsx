@@ -975,7 +975,8 @@ export default function AddListingPage() {
             </div>
           </div>
 
-          {/* GPS Tracking Protection Card */}
+          {/* GPS Tracking Protection Card (hidden for now) */}
+          {false && (
           <div className={`mt-6 p-5 rounded-2xl border-2 transition-all duration-200 ${gpsEnabled ? "border-violet-400 bg-violet-50/60" : "border-slate-200 bg-slate-50/40"}`}>
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-start gap-3">
@@ -1037,6 +1038,7 @@ export default function AddListingPage() {
               </button>
             </div>
           </div>
+          )}
 
           <div className="pt-4 border-t border-slate-200 flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-2 text-xs text-slate-500">

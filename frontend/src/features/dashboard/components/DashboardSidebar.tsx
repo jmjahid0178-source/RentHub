@@ -210,13 +210,6 @@ export function DashboardSidebar({
       href: "/owner/bookings",
       badge: pendingBookings > 0 ? pendingBookings : undefined,
     },
-    {
-      icon: MapPin,
-      label: "GPS Tracking",
-      href: "/owner/tracking",
-      badge: "Live",
-      badgeColor: "bg-emerald-500 text-white font-black text-[9px]",
-    },
     { icon: DollarSign, label: "Earnings", href: "/earnings" },
     { icon: CreditCard, label: "Payouts", href: "/payouts" },
     { icon: Star, label: "Reviews", href: "/reviews" },

@@ -324,7 +324,7 @@ function BookingRequestsPageContent() {
                                 Bargain Offer
                               </span>
                             )}
-                            {b.gps_tracking_enabled && (
+                            {false && b.gps_tracking_enabled && (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide bg-violet-50 text-violet-700 border border-violet-200 flex items-center gap-1 shadow-xs">
                                 <Satellite size={10} className="text-violet-600 animate-pulse" />
                                 GPS Active
@@ -428,8 +428,8 @@ function BookingRequestsPageContent() {
                             </button>
                           </div>
                         )}
-                        {/* GPS tracking button for approved bookings */}
-                        {isApproved && (
+                        {/* GPS tracking button for approved bookings (hidden for now) */}
+                        {false && isApproved && (
                           <div className="mt-1 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                             {b.gps_tracking_enabled ? (
                               <Link
@@ -572,7 +572,8 @@ function BookingRequestsPageContent() {
                 </div>
               </div>
 
-              {/* GPS Tracking Protection Card */}
+              {/* GPS Tracking Protection Card (hidden for now) */}
+              {false && (
               <div className="space-y-2.5 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -645,6 +646,7 @@ function BookingRequestsPageContent() {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Customer Information */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
@@ -722,12 +724,6 @@ function BookingRequestsPageContent() {
                     </span>
                     <span className="text-[10px] font-semibold text-emerald-600">Ready for pickup/handover</span>
                   </div>
-                  <Link
-                    href={`/owner/tracking?booking_id=${selectedBooking.id}&category=${getCategorySlug(selectedBooking.product)}&title=${encodeURIComponent(selectedBooking.product?.title || "")}`}
-                    className="w-full py-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 active:scale-95 text-white font-extrabold text-xs rounded-xl shadow-md shadow-violet-200 transition-all flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Satellite size={14} /> Open Live GPS Tracking Portal
-                  </Link>
                 </div>
               )}
 

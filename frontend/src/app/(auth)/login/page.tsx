@@ -318,10 +318,6 @@ function LoginForm() {
               />
               <span className="text-xs text-slate-300">Keep me signed in</span>
             </label>
-            <div className="flex items-center gap-1 text-[11px] text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>256-bit Encrypted</span>
-            </div>
           </div>
 
           {/* Submit Button */}

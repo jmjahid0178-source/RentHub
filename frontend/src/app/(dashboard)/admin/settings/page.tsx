@@ -162,7 +162,6 @@ export default function AdminSettingsPage() {
           { key: "general", label: "General & Branding", icon: Building },
           { key: "security", label: "Trust & NID Verification", icon: ShieldCheck },
           { key: "maintenance", label: "Maintenance & Platform Mode", icon: Sliders },
-          { key: "gps", label: "GPS Tracking", icon: Satellite },
         ].map((tab) => {
           const Icon = tab.icon;
           return (
