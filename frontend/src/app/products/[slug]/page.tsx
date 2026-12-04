@@ -1296,7 +1296,7 @@ function getFallbackProduct(slug: string) {
                   >
                     <Shield size={12} /> Verified Listing
                   </motion.div>
-                  {product.gps_tracking_enabled && (
+                  {false && product.gps_tracking_enabled && (
                     <motion.div
                       initial={{ scale: 0 }}
                       animate={{ scale: 1 }}

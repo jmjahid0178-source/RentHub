@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import { useAuthStore } from "@/features/auth/authStore";
 import {
@@ -530,18 +530,17 @@ function OwnerGpsTrackingContent() {
 }
 
 export default function OwnerGpsTrackingPage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace("/dashboard");
+  }, [router]);
+
   return (
-    <Suspense
-      fallback={
-        <AppShell>
-          <div className="p-12 text-center text-slate-500 font-sans min-h-screen bg-[#F8FAFC]">
-            <div className="w-8 h-8 border-4 border-violet-600 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-            Loading GPS Asset Tracking System...
-          </div>
-        </AppShell>
-      }
-    >
-      <OwnerGpsTrackingContent />
-    </Suspense>
+    <AppShell>
+      <div className="p-12 text-center text-slate-500 font-sans min-h-screen bg-[#F8FAFC]">
+        Redirecting to dashboard...
+      </div>
+    </AppShell>
   );
 }

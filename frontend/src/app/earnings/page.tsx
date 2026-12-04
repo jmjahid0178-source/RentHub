@@ -55,7 +55,7 @@ export default function OwnerEarningsPage() {
   const gpsFeesDeducted: number = stats?.gps_fees_deducted ?? 0;
   const activeTrackedRentals: number = stats?.active_tracked_rentals ?? 0;
   const effectiveCommissionRate: number = stats?.effective_commission_rate ?? 10;
-  const hasGpsActivity = gpsFeesDeducted > 0 || activeTrackedRentals > 0;
+  const hasGpsActivity = false && (gpsFeesDeducted > 0 || activeTrackedRentals > 0);
 
   return (
     <AppShell>
