@@ -544,12 +544,19 @@ export default function OwnerSettingsPage() {
   } = useForm<PasswordFormData>({ resolver: zodResolver(passwordSchema) });
 
   // Avatar upload
+  const [avatarImgError, setAvatarImgError] = useState(false);
+
+  useEffect(() => {
+    setAvatarImgError(false);
+  }, [user?.avatar_url]);
+
   const onAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setAvatarLoading(true);
     try {
       const { avatar_url } = await profileService.uploadAvatar(file);
+      setAvatarImgError(false);
       if (user) setUser({ ...user, avatar_url });
       showNotice("account", "success", "✓ Profile photo updated successfully.");
     } catch (err) {
@@ -732,10 +739,11 @@ export default function OwnerSettingsPage() {
                       {/* Avatar with Camera badge */}
                       <div className="relative">
                         <div className="w-20 h-20 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-700 ring-2 ring-white dark:ring-slate-800 shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-200 font-bold text-2xl">
-                          {user.avatar_url ? (
+                          {user.avatar_url && !avatarImgError ? (
                             <img
                               src={user.avatar_url}
                               alt={user.full_name}
+                              onError={() => setAvatarImgError(true)}
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -1226,37 +1234,37 @@ export default function OwnerSettingsPage() {
 
                 {/* Dynamic Balances Overview Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {/* Available for Payout (Dynamic from DB) */}
+                  {/* Ready to Withdraw (Dynamic from DB) */}
                   <div className="p-4 rounded-xl border border-blue-100 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/30 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      AVAILABLE FOR PAYOUT
+                      READY TO WITHDRAW
                     </p>
                     <p className="text-xl font-black text-blue-600 dark:text-blue-400">
                       ৳{payoutStats.available_settlement.toLocaleString()}
                     </p>
-                    <p className="text-[10px] text-slate-400">Ready to withdraw</p>
+                    <p className="text-[10px] text-slate-400">Money you can cash out now</p>
                   </div>
 
-                  {/* Pending Settlement (Dynamic from DB) */}
+                  {/* Holding for Active Rentals (Dynamic from DB) */}
                   <div className="p-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      PENDING SETTLEMENT
+                      HOLDING (ACTIVE RENTALS)
                     </p>
                     <p className="text-xl font-black text-slate-800 dark:text-slate-100">
                       ৳{payoutStats.pending_amount.toLocaleString()}
                     </p>
-                    <p className="text-[10px] text-slate-400">From ongoing rentals</p>
+                    <p className="text-[10px] text-slate-400">Unlocks after current rentals finish</p>
                   </div>
 
-                  {/* Next Payout (Dynamic Upcoming Friday) */}
+                  {/* Next Auto Payout (Dynamic Upcoming Friday) */}
                   <div className="p-4 rounded-xl border border-emerald-100 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/20 space-y-1">
                     <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      NEXT PAYOUT
+                      NEXT AUTO PAYOUT
                     </p>
                     <p className="text-base font-bold text-emerald-700 dark:text-emerald-400">
                       {payoutStats.next_payout_date || getDynamicUpcomingFriday()}
                     </p>
-                    <p className="text-[10px] text-slate-400">Automatic weekly release</p>
+                    <p className="text-[10px] text-slate-400">Sent every Friday</p>
                   </div>
                 </div>
 

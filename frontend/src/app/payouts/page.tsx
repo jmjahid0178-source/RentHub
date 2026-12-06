@@ -225,13 +225,13 @@ export default function OwnerPayoutsPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-black text-slate-900 tracking-tight">Owner Payouts & Disbursals</h1>
+              <h1 className="text-2xl font-black text-slate-900 tracking-tight">My Payouts & Withdrawals</h1>
               <span className="bg-emerald-50 text-emerald-700 border border-emerald-200/60 px-2.5 py-0.5 rounded-full text-[11px] font-bold flex items-center gap-1">
-                <CheckCircle2 size={12} /> Auto-Escrow Protection
+                <CheckCircle2 size={12} /> Payment Protected
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1 font-medium">
-              Request early withdrawals, manage payment channels, and monitor your earnings disbursals
+              Withdraw your rental earnings, manage your bank or bKash, and track your payments
             </p>
           </div>
 
@@ -251,11 +251,11 @@ export default function OwnerPayoutsPage() {
               <CheckCircle2 size={22} />
             </div>
             <div>
-              <p className="text-slate-400 text-xs font-medium">Total Paid to You</p>
+              <p className="text-slate-400 text-xs font-medium">Money Sent to You</p>
               <h3 className="text-xl font-bold text-slate-900 mt-0.5">
                 ৳ {Number(totalPaid || 0).toLocaleString()}
               </h3>
-              <p className="text-emerald-600 text-[11px] font-semibold mt-0.5">Cleared to bank / bKash</p>
+              <p className="text-emerald-600 text-[11px] font-semibold mt-0.5">Received in bank or bKash</p>
             </div>
           </div>
 
@@ -264,11 +264,11 @@ export default function OwnerPayoutsPage() {
               <Clock size={22} />
             </div>
             <div>
-              <p className="text-slate-400 text-xs font-medium">Pending Disbursal</p>
+              <p className="text-slate-400 text-xs font-medium">Waiting for Approval</p>
               <h3 className="text-xl font-bold text-slate-900 mt-0.5">
                 ৳ {Number(totalPending).toLocaleString()}
               </h3>
-              <p className="text-amber-600 text-[11px] font-semibold mt-0.5">In finance review cycle</p>
+              <p className="text-amber-600 text-[11px] font-semibold mt-0.5">Under admin review</p>
             </div>
           </div>
 
